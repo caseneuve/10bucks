@@ -875,6 +875,35 @@ function Host:current(id, lease, appLease, pid)
     and record.pid == pid and record.appLease == appLease and app and app.active and app.lease == appLease
 end
 
+-- One WindowServer order read over already-known destination candidates. The
+-- numeric ID is only a join key: verify the retained AX resource and its owner
+-- without publishing observations, admitting windows, or changing liveness.
+function Host:visibleGroupTop(spaceId, candidates)
+  local window = self.hs.window
+  if not self.started or not window or not self.handleRegistry or self.context.regularSpaceId ~= spaceId then return end
+  local ordered = moduleCall(window._orderedwinids)
+  if type(ordered) ~= "table" then return end
+  local wanted = {}
+  for _, id in ipairs(candidates) do wanted[id] = true end
+  for _, id in ipairs(ordered) do
+    if wanted[id] then
+      local record = self.handles[id]
+      local target = record and self.handleRegistry:target(id, record.lease)
+      if not target or target.spaceId ~= spaceId or not self.managedObservers[id]
+        or not self:current(id, record.lease, record.appLease, record.pid)
+        or self.handleRegistry:resolve(target) ~= record.handle then return end
+      -- Re-read the ID through the retained AX element; hs.window:id() on
+      -- the cached handle alone cannot distinguish a stale numeric ID.
+      local fresh = call(record.element, "asHSWindow")
+      if fresh ~= record.handle or call(fresh, "id") ~= id then return end
+      local owner, kind = self:_owner(id)
+      if owner == spaceId and kind == "user" then return id end
+      -- An unverifiable front hit is not evidence that the next one is top.
+      return
+    end
+  end
+end
+
 function Host:focusedManagedLease(id, presentationLease)
   local record = self.handles[id]
   local app = record and self.appResources[record.pid]

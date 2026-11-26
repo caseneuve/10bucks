@@ -94,7 +94,7 @@ local cases = {
     end,
   },
   {
-    name = "COL-007 FOCUS-006: h/l are physical, retain both tops, and never toggle or cycle",
+    name = "COL-007 FOCUS-006: h/l without native order use retained selection and never toggle or cycle",
     run = function(h)
       h:send(ready("A")):send(ready("B")):send(ready("C")):send({ type = "CycleLayout" })
        :send({ type = "ActualFocusChanged", id = "B" }):send({ type = "ActualFocusChanged", id = "C" })
@@ -105,6 +105,45 @@ local cases = {
       h:send({ type = "FocusRightGroup" }); equal(h:focusIntent().windowId, "C")
       h:send({ type = "FocusRightGroup" }); assert(h:focusIntent() == nil); equal(h:columns().activeStack, 2)
       equal(h:columns().stacks[1].selectedId, "B"); equal(h:columns().stacks[2].selectedId, "C")
+    end,
+  },
+  {
+    name = "COL-007 WIN-002 FOCUS-006: cross-column travel prefers the observed top, and only confirmation selects it",
+    run = function(h)
+      h:send(ready("A")):send(ready("B")):send(ready("C")):send({ type = "CycleLayout" })
+       :send({ type = "ActualFocusChanged", id = "B" }):send({ type = "ActualFocusChanged", id = "C" })
+      equal(table.concat(h.core:groupFocusCandidates("FocusLeftGroup"), ","), "A,B")
+      equal(h.core:groupFocusCandidates("FocusRightGroup"), nil)
+      h:send({ type = "FocusLeftGroup", visibleWindowId = "A" })
+      equal(h:focusIntent().windowId, "A")
+      equal(h:desired().targetId, "A"); assert(h:desired().pending)
+      equal(h:columns().stacks[1].selectedId, "B")
+      h:send({ type = "ActualFocusChanged", id = "B" })
+      equal(h:columns().stacks[1].selectedId, "B"); assert(h:desired().pending)
+      h:send({ type = "ActualFocusChanged", id = "A" })
+      equal(h:columns().stacks[1].selectedId, "A"); assert(not h:desired().pending)
+      equal(h:columns().stacks[2].selectedId, "C")
+      equal(table.concat(h:columns().stacks[1].members, ","), "A,B")
+      equal(table.concat(h:columns().stacks[2].members, ","), "C")
+      equal(h.core:groupFocusCandidates("FocusLeftGroup"), nil)
+      h:send({ type = "FocusLeftGroup", visibleWindowId = "B" })
+      equal(h:focusIntent(), nil); equal(h:columns().stacks[1].selectedId, "A")
+      equal(h.core:groupFocusCandidates("FocusRightGroup"), nil) -- only one eligible member
+    end,
+  },
+  {
+    name = "COL-007 WIN-004: out-of-group, unknown, or unavailable order hints fall back to retained selection",
+    run = function()
+      for _, hint in ipairs({ "C", "unknown", "A" }) do
+        local h = harness()
+        h:send(ready("A")):send(ready("B")):send(ready("C")):send({ type = "CycleLayout" })
+         :send({ type = "ActualFocusChanged", id = "B" }):send({ type = "ActualFocusChanged", id = "C" })
+         :send({ type = "WindowMinimized", id = "A" })
+        equal(h.core:groupFocusCandidates("FocusLeftGroup"), nil)
+        h:send({ type = "FocusLeftGroup", visibleWindowId = hint })
+        equal(h:focusIntent().windowId, "B")
+        equal(table.concat(h:columns().stacks[1].members, ","), "A,B")
+      end
     end,
   },
   {

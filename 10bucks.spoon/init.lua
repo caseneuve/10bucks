@@ -703,6 +703,10 @@ function Tenbucks:_submitCommand(command)
   return self:_withEffectBatch(function()
     local pending = self.focusHistory:pending()
     if pending and pending.provisionalPid then self:_cancelManagedFocus() end
+    local candidates = self.core:groupFocusCandidates(command.type)
+    if candidates then
+      command = { type = command.type, visibleWindowId = self.host:visibleGroupTop(self.core.spaceId, candidates) }
+    end
     return self.core:submit(command)
   end)
 end

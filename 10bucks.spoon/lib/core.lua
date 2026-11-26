@@ -134,6 +134,11 @@ local function fullscreenFocusable(window)
   return life and life.nativeFullscreen and not life.minimized and not life.appHidden
 end
 
+local function destinationGroup(command)
+  if command == "FocusLeftGroup" then return 1 end
+  if command == "FocusRightGroup" then return 2 end
+end
+
 local focusCommands = {
   FocusNext = true, FocusPrevious = true, FocusLeftGroup = true, FocusRightGroup = true,
   FocusTarget = true, MoveFocusedToOther = true, SwapGroups = true,
@@ -269,8 +274,14 @@ local function reduceComposite(current, transaction, displayId, spaceId, depende
   local admitted = transaction.type == "WindowReady" and #newIds > #oldIds
   local bootstrapAdmission = admitted and transaction.type == "WindowReady"
     and transaction.metadata and transaction.metadata.origin == "bootstrap"
-  local directional = transaction.name == "FocusLeftGroup" or transaction.name == "FocusRightGroup"
+  local directional = destinationGroup(transaction.name) ~= nil
   local commandFocus = isCommand and commandAccepted and focusCommands[transaction.name] and (not directional or commandChanged)
+  local visible = transaction.visibleWindowId
+  if directional and commandFocus and selectable(layout, visible)
+    and groupForMember(coordinator, layout.slotByWindow[visible]) == selectedGroup(coordinator) then
+    -- Only matching actual focus updates the destination's retained selection.
+    target = visible
+  end
   if focusAuthority and target and (selectable(layout, target) or fullscreenFocusable(manager.windows[target])) and ((admitted and not bootstrapAdmission) or removedSelected or commandFocus) then
     manager = setDesired(manager, spaceId, target, true, selectedGroup(coordinator))
   elseif focusAuthority and isCommand and commandAccepted
@@ -380,6 +391,25 @@ function Core.new(options)
     end,
   })
   return core
+end
+
+function Core:groupFocusCandidates(command)
+  local destination = destinationGroup(command)
+  if not destination then return end
+  local state = self.runtime:state()
+  local coordinator = state.coordinators[self.spaceId]
+  if selectedGroup(coordinator) == destination then return end
+  local active = coordinator.layouts[coordinator.activeLayoutId]
+  local stack = active.stacks and active.stacks[destination]
+  if not stack then return end
+  local layout = context(state.manager, self.displayId, self.spaceId)
+  local ids = {}
+  for _, slot in ipairs(stack.members) do
+    local id = layout.windowBySlot[slot]
+    if id then ids[#ids + 1] = id end
+  end
+  -- With at most one eligible window, native order cannot alter the choice.
+  if #ids > 1 then return ids end
 end
 
 function Core:frameIsCurrent(intent)

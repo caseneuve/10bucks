@@ -144,7 +144,7 @@ Moving the actually focused managed window to the other column focuses/selects i
 
 ### COL-007 — Swap columns
 
-Swapping columns atomically swaps whole ordered stacks and their selections. The focused/active stack follows its content to the other physical side. `h`/`FocusLeftGroup` targets the physical left column and `l`/`FocusRightGroup` targets the physical right column; neither toggles or cycles. A command for the already-active side is a no-op. Directional focus uses that column's retained selected/top available member and MUST NOT change any column's retained selection as a side effect.
+Swapping columns atomically swaps whole ordered stacks and their selections. The focused/active stack follows its content to the other physical side. `h`/`FocusLeftGroup` targets the physical left column and `l`/`FocusRightGroup` targets the physical right column; neither toggles or cycles. A command for the already-active side is a no-op. On cross-column travel, use the frontmost onscreen eligible managed member of the destination column from a one-shot native order observation at the command boundary. If order or exact resource/Space identity cannot be established, use the retained selected available member, or the existing available fallback. The observation MUST NOT admit, remove, reassign or reorder members or be treated as liveness evidence. Only matching actual focus updates the destination's retained selection; the source selection is unchanged. This user-approved correction supersedes the retained-selection-only rule for cross-column travel.
 
 ### COL-008 — Divider
 

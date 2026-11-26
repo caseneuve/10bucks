@@ -423,8 +423,8 @@ function Columns.reduce(state, event, context)
     local destination = event.type == "FocusLeftGroup" and 1 or 2
     if #state.stacks < destination then return state end
     local stack = state.stacks[destination]
-    -- Direction is physical and idempotent. Group travel never rewrites either
-    -- retained top; Core resolves the selected/top available destination member.
+    -- Direction is physical and idempotent. The focus request does not
+    -- overwrite retained selection; matching actual focus updates it.
     if not stackHasAvailable(stack, context.availableMembers) then return state end
     if state.activeStack == destination then return state end
     return copyState(state, nil, destination)

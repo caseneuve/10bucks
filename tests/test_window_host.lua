@@ -77,6 +77,28 @@ local function discoveryFixture()
 end
 
 return {
+  ["COL-007 STATE-004: order only joins current exact managed resources in the destination Space"] = function()
+    local f, _, element = fake()
+    local registry = Registry.new()
+    local host = Host.new(f.hs, { displayId = "d", regularSpaceId = 9 }, nil, registry):start()
+    local record = host:_remember(f.window)
+    registry:remember(9, 9, f.window, record.pid, record.lease, record.appLease)
+    record.subscription = {}
+    host:enableManaged(9, record.lease)
+    local snapshots = 0
+    f.hs.window._orderedwinids = function() snapshots = snapshots + 1; return { 99, 9 } end
+    assert(host:visibleGroupTop(9, { 9, 10 }) == 9 and snapshots == 1 and f.ownerQueries == 1)
+    assert(not host:visibleGroupTop(11, { 9, 10 }) and snapshots == 1)
+    assert(not host:visibleGroupTop(9, { 10, 99 })) -- unknown front hit
+    f.owners = { 11 }
+    assert(not host:visibleGroupTop(9, { 9, 10 }))
+    f.owners = { 9 }
+    element.asHSWindow = function() return { id = function() return 9 end } end
+    assert(not host:visibleGroupTop(9, { 9, 10 })) -- same ID, different AX resource
+    f.hs.window._orderedwinids = function() error("snapshot failed") end
+    assert(not host:visibleGroupTop(9, { 9, 10 }))
+    assert(host.handles[9] == record and registry:matches(9, record.lease) and f.focusRequests == 0 and f.scans == 0)
+  end,
   ["WIN-003 LIFE-003: exact AX tab transition checks ownerless peers, not duplicate focus or readiness"] = function()
     local f, app, oldElement = fake()
     local oldWindow = f.window
