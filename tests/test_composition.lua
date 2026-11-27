@@ -1373,7 +1373,7 @@ return {
     assert(#requested == 1 and requested[1] == 10, "superseded focus effect must never execute")
     ten:stop()
   end,
-  ["COL-005 FOCUS-004: real close callback after first split expands survivor and recovers focus"] = function()
+  ["COL-005 FOCUS-004: close after first split recovers focus before the survivor's full-width redraw"] = function()
     local f = fakeHs(); f.focusedWindow = f.window
     local ten = load(f); ten:start(); ten.core:submit({ type = "CycleLayout" })
     local app = f.window:application(); local close
@@ -1390,12 +1390,25 @@ return {
     -- and deliver only the app focus signal after the user's close.
     local record = ten.host.handles[10]
     record.element = { isValid = function() return false end }
+    assert(f.actual.w < 100)
+    local survivor, budget = ten.host.handles[9].element, 0.005
+    survivor.setTimeout = function(self, seconds) budget = seconds; return self end
+    local recovering = true
+    survivor.isValid = function()
+      if recovering and (f.actual.w == 100 or budget < 0.012) then return nil, "cannot complete" end
+      return true
+    end
+    f.window.focus = function()
+      assert(budget == 0.005, "restore the peer timeout before sending focus")
+      recovering = false; f.focusedWindow = f.window
+    end
     f.focusedWindow = nil
     f.appWatcher.callback(nil, "AXFocusedWindowChanged")
     state = ten.core:state()
     assert(not state.manager.windows[10] and #state.coordinators.space.layouts.columns.stacks == 1)
     assert(f.actual.x == 0 and f.actual.w == 100, "survivor must project full work area")
-    assert(state.manager.focus.desiredBySpace.space.targetId == 9 and f.focuses > 0)
+    assert(state.manager.focus.desiredBySpace.space.targetId == 9 and f.focusedWindow == f.window)
+    assert(state.manager.focus.actualWindow.id == 9)
     ten:stop()
   end,
   ["COL-005 FOCUS-004: real close callback in occupied column selects surviving underlying member"] = function()

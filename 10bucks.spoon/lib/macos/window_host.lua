@@ -1,6 +1,7 @@
 -- Concrete direct-AX host. Creation callbacks can deliver hs.window wrappers
 -- or AX elements; conversion and native handles stay here. Focus signals trigger
 -- a current native focus read rather than treating their payload as global focus.
+local peerTimeout, recoveryTimeout = 0.005, 0.04 -- seconds, per retained AX element only
 local Host = {}
 Host.__index = Host
 
@@ -124,7 +125,7 @@ function Host:_remember(window)
   -- Bound queries on this retained AX object only, not on other Hammerspoon
   -- clients. A nonreply is uncertainty, never evidence that the window died.
   local element = moduleCall(self.hs.axuielement.windowElement, window)
-  if element and element.setTimeout and not call(element, "setTimeout", 0.005) then return nil end
+  if element and element.setTimeout and not call(element, "setTimeout", peerTimeout) then return nil end
   local record = { handle = window, element = element,
     pid = pid, appLease = appRecord.lease, lease = self:_nextLease(), active = true }
   self.handles[id] = record
@@ -1134,7 +1135,7 @@ function Host:_sessionAllowsValidity()
     and properties.kCGSSessionOnConsoleKey == true
 end
 
-function Host:_checkWindowValidity(id, record, provisional)
+function Host:_checkWindowValidity(id, record, provisional, closeRecovery)
   if not self.windowCallback or not record or self.handles[id] ~= record or not record.active
     or record.checkingValidity or not (self.managedObservers[id] or (provisional and record.subscription)) then return end
   local element = record.element
@@ -1142,7 +1143,11 @@ function Host:_checkWindowValidity(id, record, provisional)
   self:_record("targetedValidityQueries")
   -- Only the API's explicit InvalidUIElement result is removal evidence.
   -- nil/errors, hidden/minimized status and snapshot absence retain uncertainty.
+  -- A healthy recovery target can miss the cheap peer-probe deadline even
+  -- before expansion. Give just this one read a bounded foreground budget.
+  local extended = closeRecovery and call(element, "setTimeout", recoveryTimeout)
   local ok, valid = pcall(element.isValid, element)
+  if extended then call(element, "setTimeout", peerTimeout) end
   if not ok or valid ~= false then return ok and valid == true end
   if not self:_sessionAllowsValidity() then return end
   record.checkingValidity = true
@@ -1278,14 +1283,14 @@ function Host:cancelRestore()
   if worker then worker:cancelRestore() end
 end
 
-function Host:focus(window, lease, spaceId, fullscreen, fullscreenOwner, restoredAuthority, provisional)
+function Host:focus(window, lease, spaceId, fullscreen, fullscreenOwner, restoredAuthority, provisional, closeRecovery)
   local requestedId = call(window, "id")
   if requestedId == nil then return end
   local record = self.handles[requestedId]
   if lease ~= nil and (not record or record.handle ~= window
     or not self:current(requestedId, lease, record.appLease, record.pid)) then return end
   if record and record.handle == window then
-    local valid = self:_checkWindowValidity(requestedId, record, provisional)
+    local valid = self:_checkWindowValidity(requestedId, record, provisional, closeRecovery)
     if not record.active or self.handles[requestedId] ~= record then return end
     if lease ~= nil then
       if valid ~= true then return end
@@ -1309,6 +1314,7 @@ function Host:focus(window, lease, spaceId, fullscreen, fullscreenOwner, restore
 end
 
 function Host:execute(adapter, intents, current)
+  local focusFailed = false
   for _, intent in ipairs(intents) do
     if not current or current(intent) then
     local record = self.handles[intent.windowId]
@@ -1341,12 +1347,13 @@ function Host:execute(adapter, intents, current)
       self.frames[intent.windowId] = { x = intent.frame.x, y = intent.frame.y, w = intent.frame.w, h = intent.frame.h }
       end
     elseif window and intent.kind == "focus" then
-      local result = self:focus(window, intent.lease, intent.spaceId, false)
-      if result == nil then return false end
+      local result = self:focus(window, intent.lease, intent.spaceId, false, nil, nil, nil, intent.closeRecovery)
+      if result == nil then focusFailed = true end -- still apply current geometry
     end
     end
     end
   end
+  if focusFailed then return false end
 end
 
 return Host

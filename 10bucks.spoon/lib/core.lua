@@ -380,8 +380,12 @@ function Core.new(options)
       local explicitFullscreen = input.type == "Command" and input.name == "FocusTarget"
         and fullscreenFocusable(committed.manager.windows[desired.targetId])
       if requestsFocus and desired.pending and desired.targetId and (selectable(layout, desired.targetId) or explicitFullscreen) then
-        intents[#intents + 1] = { kind = "focus", windowId = desired.targetId, displayId = core.displayId,
-          spaceId = core.spaceId, generation = desired.generation }
+        -- A surviving window may stop answering AX while it redraws at full
+        -- width. Request close recovery before asking that window to resize.
+        local closing = input.type == "WindowDestroyed" or input.type == "ApplicationTerminated"
+        table.insert(intents, closing and 1 or #intents + 1, { kind = "focus", windowId = desired.targetId,
+          displayId = core.displayId, spaceId = core.spaceId, generation = desired.generation,
+          closeRecovery = closing or nil })
       end
       return intents
     end,

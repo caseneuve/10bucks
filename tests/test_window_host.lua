@@ -1083,6 +1083,15 @@ return {
     host:execute(adapter, { intent }); assert(f.frameReads == 3 and f.writes == 1)
     host:stop()
   end,
+  ["FOCUS-004 COL-005: failed focus does not discard the surviving column's geometry"] = function()
+    local f = fake(); local host = Host.new(f.hs, { displayId = "d", regularSpaceId = 9 }):start()
+    local adapter = { handleForId = function() return f.window end }
+    f.window.focus = function() return false end
+    local ok = host:execute(adapter, { { kind = "focus", windowId = 9 },
+      { kind = "frame", windowId = 9, frame = { x = 0, y = 0, w = 100, h = 10 } } })
+    assert(ok == false and f.actual.w == 100)
+    host:stop()
+  end,
   ["LIFE-001: effect execution resolves the matching current window lease"] = function()
     local f = fake(); local registry = Registry.new(); local host = Host.new(f.hs, { displayId = "d", regularSpaceId = 9 }, nil, registry):start()
     registry:remember(9, 9, f.window, 7, 30, 40)
