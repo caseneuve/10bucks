@@ -43,7 +43,19 @@ local function setup(retained)
       windowsForSpace = function(space) local ids = {}; for id in ipairs(windows) do if owner(id) == space then ids[#ids + 1] = id end end; return ids end,
       windowSpaces = function(id) if f.ownerOverride then return f.ownerOverride end; return { owner(id) } end,
       watcher = { new = function(callback) f.contextWatcher = watcher(callback); return f.contextWatcher end } },
-    axuielement = { applicationElement = function(application) assert(application == dock); return dockElement end,
+    axuielement = { applicationElement = function(application)
+      if application == dock then return dockElement end
+      return { setTimeout = function(self) return self end, attributeValue = function(_, key) assert(key == "AXHidden"); return application:isHidden() end }
+    end,
+      systemWideElement = function() return { attributeValue = function(_, key)
+        assert(key == "AXFocusedApplication"); f.queries = f.queries + 1
+        return { setTimeout = function(self) return self end, attributeValue = function(_, attr)
+          assert(attr == "AXFocusedWindow")
+          if f.focused then
+            return { setTimeout = function(self) return self end, asHSWindow = function() return f.focused end }
+          end
+        end }
+      end } end,
       observer = { notifications = { AXUIElementDestroyed = 'AXUIElementDestroyed' }, new = function(pid)
         assert(pid == 81)
         local observer = {
@@ -60,8 +72,7 @@ local function setup(retained)
       attributeValue = function() return false end,
       isAttributeSettable = function(_, attribute) return not (window == windows[1] and f.fullscreen and attribute == "AXPosition") end,
     } end },
-    window = { focusedWindow = function() f.queries = f.queries + 1; return f.focused end,
-      list = function() local rows = {}; for id in ipairs(windows) do if owner(id) == f.activeSpace then
+    window = { list = function() local rows = {}; for id in ipairs(windows) do if owner(id) == f.activeSpace then
         rows[#rows + 1] = { kCGWindowNumber = id, kCGWindowOwnerPID = 41 } end end; return rows end },
     application = { applicationsForBundleID = function(bundle) assert(bundle == 'com.apple.dock'); return { dock } end,
       runningApplications = function() return { app } end, applicationForPID = function(pid) return pid == 41 and app or nil end,

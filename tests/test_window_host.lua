@@ -28,7 +28,31 @@ local function fake()
   f.appWatchers = {}
   f.actual = { x = 0, y = 0, w = 10, h = 10 }
   f.window = { isMinimized = function() return false end, id = function() return 9 end, title = function() return "Title" end, application = function() return app end, role = function() return "AXWindow" end, subrole = function() return "AXStandardWindow" end, isFullScreen = function() return f.fullscreen end, newWatcher = function(_, callback) return windowWatcher(callback) end, frame = function() f.frameReads = (f.frameReads or 0) + 1; return f.actual end, setFrame = function(_, frame, duration) f.duration = duration; f.writes = (f.writes or 0) + 1; f.actual = frame end, focus = function() f.focusRequests = f.focusRequests + 1 end }
-  f.hs = { processInfo = { processID = 1 }, window = { focusedWindow = function() f.focusedWindowQueries = f.focusedWindowQueries + 1; if f.focusedWindowError then error("focused-window read failed") end; return f.focusedWindow end }, axuielement = { windowElement = function() return element end }, spaces = { windowsForSpace = function() f.membershipQueries = f.membershipQueries + 1; return f.members end, windowSpaces = function() f.ownerQueries = f.ownerQueries + 1; return f.owners end, spaceType = function() return f.spaceType or "user" end }, application = { runningApplications = function() return { app } end, watcher = { new = function(callback) f.lifecycle = watcher(callback); return f.lifecycle end, terminated = 3, hidden = 4, unhidden = 5, launched = 2, activated = 5 } } }
+  local function boundFocusObject(self, seconds)
+    assert(seconds > 0 and seconds <= 0.010)
+    if f.focusTimeoutSetupFailure == self.kind then return nil, "AX error" end
+    self.bounded = true; return self
+  end
+  local function focusedApplication()
+    return { kind = "app", setTimeout = boundFocusObject, attributeValue = function(self, key)
+      assert(self.bounded and key == "AXFocusedWindow")
+      if f.focusedWindowError then return nil, "Cannot complete" end
+      if not f.focusedWindow then return nil end
+      return { kind = "window", setTimeout = boundFocusObject, asHSWindow = function(windowAX)
+        assert(windowAX.bounded)
+        if not f.focusConversionFailure then return f.focusedWindow end
+      end }
+    end }
+  end
+  f.hs = { processInfo = { processID = 1 }, window = {}, axuielement = { windowElement = function() return element end,
+    systemWideElement = function() return { attributeValue = function(_, key)
+      assert(key == "AXFocusedApplication")
+      f.focusedWindowQueries = f.focusedWindowQueries + 1
+      if f.focusedApplicationError then return nil, "AX error" end
+      if not f.noFocusedApplication then return focusedApplication() end
+    end } end }, spaces = { windowsForSpace = function() f.membershipQueries = f.membershipQueries + 1; return f.members end, windowSpaces = function() f.ownerQueries = f.ownerQueries + 1; return f.owners end, spaceType = function() return f.spaceType or "user" end }, application = { runningApplications = function() return { app } end, watcher = { new = function(callback) f.lifecycle = watcher(callback); return f.lifecycle end, terminated = 3, hidden = 4, unhidden = 5, launched = 2, activated = 5 } } }
+  f.hs.axuielement.applicationElement = function(a) return { setTimeout = function(self) return self end,
+    attributeValue = function(_, key) assert(key == "AXHidden"); return a:isHidden() end } end
   f.hs.spaces.allSpaces = function() return { d = { 9 } } end
   return f, app, element
 end
@@ -791,14 +815,29 @@ return {
     assert(#events == count, "detached presentation callback is stale")
     host:stop()
   end,
-  ["BAR-004: failed optional unmanaged title observer preserves actual focus"] = function()
-    local f = fake(); local transient = { id = function() return 10 end, title = function() return "Popup" end,
-      application = function() return f.window:application() end, isFullScreen = function() return false end,
+  ["FOCUS-002 BAR-004: global AX focus reports a popup outside the frontmost app"] = function()
+    local f, frontmost = fake()
+    f.hs.application.frontmostApplication = function() return frontmost end
+    local cannotComplete = false
+    f.hs.axuielement.applicationElement = function(app)
+      assert(app == frontmost)
+      return { setTimeout = function(self) return self end, attributeValue = function()
+        if cannotComplete then return nil, "Cannot complete" end
+        return f.window -- not authoritative: the true focused window is the popup
+      end }
+    end
+    local popupApp = { pid = function() return 8 end, name = function() return "Popup app" end }
+    local transient = { id = function() return 10 end, title = function() return "Popup" end,
+      application = function() return popupApp end, isFullScreen = function() return false end,
       newWatcher = function() error("unsupported transient watcher") end }
     local host = Host.new(f.hs, { displayId = "d", regularSpaceId = "regular" }):start(); local events = {}
     host.windowCallback = function(event) events[#events + 1] = event end
     f.focusedWindow = transient
     assert(host:observeFocus() and #events == 1 and events[1].id == 10 and events[1].title == "Popup")
+    assert(events[1].applicationPid == 8 and events[1].applicationName == "Popup app")
+    cannotComplete = true
+    local queries = f.focusedWindowQueries
+    assert(not host:observeFocus() and f.focusedWindowQueries == queries and #events == 1)
     host:stop()
   end,
   ["BAR-004: nil and start-failed optional title observers preserve actual focus"] = function()
@@ -817,12 +856,22 @@ return {
       host:stop()
     end
   end,
-  ["BAR-004: nonnil focused object without an ID does not clear actual presentation"] = function()
+  ["FOCUS-001 BAR-004: unknown AX focus preserves presentation, explicit absence clears it"] = function()
     local f = fake(); local host = Host.new(f.hs, { displayId = "d", regularSpaceId = "regular" }):start(); local events = {}
     host.windowCallback = function(event) events[#events + 1] = event end
-    f.focusedWindow = { id = function() return nil end }
-    assert(not host:observeFocus() and #events == 0)
-    f.focusedWindow = nil; assert(host:observeFocus() and #events == 1 and events[1].id == nil)
+    f.focusedWindow = f.window; assert(host:observeFocus() and events[1].id == 9)
+    local lease = host.presentationLease
+    for _, failure in ipairs({ { "focusedApplicationError", true }, { "focusedWindowError", true },
+      { "focusTimeoutSetupFailure", "app" }, { "focusTimeoutSetupFailure", "window" }, { "focusConversionFailure", true },
+      { "focusedWindow", { id = function() return nil end } } }) do
+      local key, value = table.unpack(failure)
+      local previous = f[key]; f[key] = value
+      assert(not host:observeFocus() and #events == 1 and host.presentationLease == lease and host.presentationWindow == f.window, key)
+      f[key] = previous
+    end
+    f.focusedWindow = nil; assert(host:observeFocus() and #events == 2 and events[2].id == nil)
+    f.focusedWindow = f.window; assert(host:observeFocus() and events[3].id == 9)
+    f.noFocusedApplication = true; assert(host:observeFocus() and #events == 4 and events[4].id == nil)
     host:stop()
   end,
   ["DISC-002 FS-005: focused native fullscreen readiness has actual ownership and no regular placement"] = function()
@@ -1005,6 +1054,24 @@ return {
     local before = #events; titleWatchers[1].callback(nil, "AXTitleChanged")
     assert(#events == before, "stopped title-only attachment callback is no longer current")
     host:stop()
+  end,
+  ["PERF-002 WIN-004 WIN-007: an unresponsive frame peer is retained and its drift is retried at the next sync"] = function()
+    local f, _, element = fake()
+    local timeout
+    element.setTimeout = function(self, seconds) timeout = seconds; return self end
+    local host = Host.new(f.hs, { displayId = "d", regularSpaceId = 9 }):start()
+    local record = host:_remember(f.window)
+    assert(timeout and timeout > 0 and timeout < 0.05)
+    host.managedObservers[9] = true
+    host.windowCallback = function() error("timeout must not remove membership") end
+    local adapter = { handleForId = function() return f.window end }
+    local batch = { { kind = "frame", windowId = 9, lease = record.lease, frame = { x = 8, y = 8, w = 20, h = 20 } } }
+    element.isValid = function() return nil, "cannot complete" end
+    host:execute(adapter, batch)
+    assert(not f.frameReads and not f.writes and host.handles[9] == record)
+    element.isValid = function() return true end
+    host:execute(adapter, batch)
+    assert(f.frameReads == 1 and f.writes == 1)
   end,
   ["PERF-003 WIN-007: synchronization reads actual frames and corrects drift without redundant writes"] = function()
     local f = fake(); local host = Host.new(f.hs, { displayId = "d", regularSpaceId = 9 }):start()

@@ -175,25 +175,100 @@ return {
       assert(message:find("try again", 1, true) or message:find("reopen", 1, true) or message:find("choose", 1, true))
     end
   end,
-  ["CHOOSE-002 CHOOSE-004: adapter query projection cancellation and disposal have no window queries"] = function()
-    local n = { visible = false, value = "" }
+  ["CHOOSE-002 CHOOSE-004: only the owned chooser bypasses native source queries and refocus"] = function()
+    local mt = { __eq = function(a, b) return a.id == b.id end }
+    local n = setmetatable({ id = 1, visible = false, value = "" }, mt)
+    local wrapper = setmetatable({ id = 1 }, mt)
+    local other = setmetatable({ id = 2 }, mt)
+    local delegated = {}
+    local previous = function(which, event)
+      delegated[#delegated + 1] = event
+      assert(which == other, "owned chooser called the source-focus hook")
+    end
+    local module = { globalCallback = previous, new = function(cb) n.complete = cb; return n end }
+    local function fire(event) if module.globalCallback then module.globalCallback(wrapper, event) end end
     function n:queryChangedCallback(cb) self.changed = cb; return self end
     function n:choices(value) self.rows = value; return self end
     function n:query(value) if value == nil then return self.value end; self.value = value; self.changed(value); return self end
-    function n:show() self.visible = true end
+    function n:show() fire("willOpen"); self.visible = true end
     function n:isVisible() return self.visible end
-    function n:hide() self.visible = false end
+    function n:hide() self.visible = false; fire("didClose") end
+    function n:finish(choice) self:hide(); self.complete(choice) end
     function n:delete() assert(not self.visible); self.deleted = true; self.complete = nil end
-    local selected = 0
-    local hs = { chooser = { new = function(cb) n.complete = cb; return n end }, alert = { show = function() error("unexpected rejection") end } }
+    local selected, cancels = 0, 0
+    local hs = { chooser = module, alert = { show = function() error("unexpected rejection") end } }
     local rows = { row(1, 11, "Alpha", "Editor"), row(2, 12, "Beta", "Browser") }
     local adapter = Adapter.new(hs, function(query) return Rows.filter(rows, query) end,
-      function(choice) selected = choice.windowId; return true end)
+      function(choice)
+        assert(not n.visible and module.globalCallback == previous)
+        selected = choice.windowId; return true
+      end, function() cancels = cancels + 1 end)
+    assert(module.globalCallback == previous and not rawequal(n, wrapper))
     adapter:show(); assert(#n.rows == 2)
-    n:query("bt"); assert(#n.rows == 1 and n.rows[1].windowId == 2)
-    n.complete(nil); assert(selected == 0)
-    n.complete(n.rows[1]); assert(selected == 2)
-    rows = {}; adapter:refresh(); assert(#n.rows == 0)
-    adapter:stop(); assert(n.deleted and not n.visible and not n.complete)
+    local hook = module.globalCallback
+    module.globalCallback(other, "willOpen"); module.globalCallback(other, "didClose")
+    assert(table.concat(delegated, ",") == "willOpen,didClose")
+    adapter:show(); assert(module.globalCallback == hook)
+    n:finish(nil); assert(selected == 0 and cancels == 1 and module.globalCallback == previous)
+    adapter:show(); n:query("bt"); assert(#n.rows == 1 and n.rows[1].windowId == 2)
+    n:finish(n.rows[1]); assert(selected == 2 and cancels == 1)
+    adapter:show(); rows = {}; adapter:refresh(); assert(#n.rows == 0)
+    adapter:stop(); assert(n.deleted and not n.visible and not n.complete and module.globalCallback == previous)
+  end,
+  ["CHOOSE-002: native failures and selection errors release the chooser hook"] = function()
+    for _, phase in ipairs({ "show", "select", "isVisible", "hide", "delete" }) do
+      local failure = {}
+      local module, n = {}, {}
+      module.new = function(cb) n.complete = cb; return n end
+      function n:queryChangedCallback() end
+      function n:query() end
+      function n:choices() end
+      function n:show()
+        module.globalCallback(n, "willOpen")
+        if phase == "show" then error(failure) end
+      end
+      function n:isVisible() if phase == "isVisible" then error(failure) end; return true end
+      function n:hide()
+        self.complete(nil) -- native hide may trigger a nested cancel during stop
+        assert(module.globalCallback ~= nil)
+        module.globalCallback(n, "didClose")
+        if phase == "hide" then error(failure) end
+      end
+      function n:delete() self.deleted = true; if phase == "delete" then error(failure) end end
+      local adapter = Adapter.new({ chooser = module }, function() return {} end, function() error(failure) end)
+      local ok, err
+      if phase == "show" then
+        ok, err = pcall(adapter.show, adapter)
+      else
+        adapter:show()
+        if phase == "select" then
+          module.globalCallback(n, "didClose")
+          ok, err = pcall(n.complete, { windowId = 1 })
+        else
+          ok, err = pcall(adapter.stop, adapter)
+          assert(n.deleted, "delete must be attempted after a hide failure")
+        end
+      end
+      assert(not ok and err == failure and module.globalCallback == nil, phase)
+    end
+  end,
+  ["CHOOSE-002: teardown does not overwrite a newer global callback"] = function()
+    local n = {}
+    function n:queryChangedCallback() end
+    function n:query() end
+    function n:choices() end
+    function n:show() end
+    function n:isVisible() return false end
+    function n:delete() end
+    local calls = 0
+    local module = { new = function() return n end, globalCallback = function() calls = calls + 1 end }
+    local adapter = Adapter.new({ chooser = module }, function() return {} end, function() end)
+    adapter:show()
+    local installed = module.globalCallback
+    local later = function(...) return installed(...) end
+    module.globalCallback = later
+    later(n, "willOpen"); assert(calls == 0)
+    adapter:stop(); assert(module.globalCallback == later)
+    later(n, "willOpen"); assert(calls == 1, "old hook must be inert if still chained")
   end,
 }

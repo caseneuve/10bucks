@@ -51,7 +51,10 @@ local function fakeHs(options)
       allSpaces = function() return { ["built-in"] = { "space" } } end,
       windowsForSpace = function() return f.members end, windowSpaces = function() return f.owners end,
       watcher = { new = contextWatcher } },
-    axuielement = { applicationElement = function(x) assert(x == dock); return dockElement end,
+    axuielement = { applicationElement = function(x)
+      if x == dock then return dockElement end
+      return { setTimeout = function(self) return self end, attributeValue = function(_, key) assert(key == "AXHidden"); return x:isHidden() end }
+    end,
       observer = { notifications = { AXUIElementDestroyed = 'AXUIElementDestroyed' }, new = function(pid)
         assert(pid == 81)
         local object = { callback = function(self, callback) self.notification = callback; return self end,
@@ -61,14 +64,24 @@ local function fakeHs(options)
           start = function(self) self.running = true; return self end,
           stop = function(self) self.running = false; self.stopped = true end }
         f.dockObserver = object; return object
-      end }, windowElement = function(x) assert(x == f.window); return element end },
+      end }, windowElement = function(x) assert(x == f.window); return element end,
+      systemWideElement = function() return { attributeValue = function(_, key)
+        assert(key == "AXFocusedApplication"); f.focusedWindowQueries = f.focusedWindowQueries + 1
+        return { setTimeout = function(self) return self end, attributeValue = function(_, attr)
+          assert(attr == "AXFocusedWindow")
+          if f.focusedWindowError then return nil, "Cannot complete" end
+          if f.focusedWindow then
+            return { setTimeout = function(self) return self end, asHSWindow = function() return f.focusedWindow end }
+          end
+        end }
+      end } end },
     application = { applicationsForBundleID = function(bundle) assert(bundle == 'com.apple.dock'); return { dock } end,
       applicationForPID = function(pid) return pid == 8 and app or (f.apps and f.apps[pid]) end, runningApplications = function() return { app } end, watcher = { new = function(cb)
       local object = watcher(cb, 'life')
       if not f.life or f.life.stopped then f.life = object else f.dockLife = object end
       return object
     end, terminated = 3, hidden = 4, unhidden = 5, launched = 2 } },
-    window = { list = function() return f.ownerRows or {} end, focusedWindow = function() f.focusedWindowQueries = f.focusedWindowQueries + 1; if f.focusedWindowError then error("focused-window read failed") end; return f.focusedWindow end },
+    window = { list = function() return f.ownerRows or {} end },
     canvas = { new = canvas }, mouse = { absolutePosition = function() return { x = 50, y = 50 } end },
     timer = { secondsSinceEpoch = function() return 1 end, doAfter = function(_, _) return timer() end, doEvery = function(_, _) return timer() end },
     host = { interfaceStyle = function() return f.interfaceStyle end },

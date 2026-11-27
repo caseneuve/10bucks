@@ -29,7 +29,8 @@ No created window may receive a temporary wrong-stack/wrong-column 10bucks frame
 - Build one `windowId -> handle` map from a snapshot; reuse it for projection/effects.
 - Never call `hs.window.get(id)` or enumerate all applications from a managed-window loop.
 - Never query full Space topology repeatedly while formatting one bar update.
-- Cache normalized window metadata and app icons on events, not chooser invocation.
+- Cache normalized window metadata and app icons on events, not chooser invocation. Opening or dismissing the 10bucks chooser must not synchronously save or refocus the source window through Hammerspoon's default chooser callback.
+- When navigating away from a hung app, a timed-out AX probe is uncertainty, not closure or confirmed focus. Skip that peer's geometry for this synchronization; retry at an existing synchronization boundary. Do not change Hammerspoon's process-wide AX timeout.
 - Compare intended and observed/last-applied frames before calling `setFrame`.
 - Do not render/reorder/show a bar canvas when its semantic view model did not change.
 - Bounded retries must stop on success, replacement by a newer generation, timeout, or shutdown.

@@ -121,7 +121,11 @@ function Host:_remember(window)
     if existing.active and existing.pid == pid and existing.handle == window then return existing end
     return nil
   end
-  local record = { handle = window, element = moduleCall(self.hs.axuielement.windowElement, window),
+  -- Bound queries on this retained AX object only, not on other Hammerspoon
+  -- clients. A nonreply is uncertainty, never evidence that the window died.
+  local element = moduleCall(self.hs.axuielement.windowElement, window)
+  if element and element.setTimeout and not call(element, "setTimeout", 0.005) then return nil end
+  local record = { handle = window, element = element,
     pid = pid, appLease = appRecord.lease, lease = self:_nextLease(), active = true }
   self.handles[id] = record
   return record
@@ -219,12 +223,20 @@ function Host:_tabFacts(id, record, confirmedOwner, refresh)
   return token, next(owners) and owners or (not managed and record.pendingTabOwners or nil)
 end
 
+-- hs.application:isHidden() sends AXHidden with the default AX timeout.
+-- A focus/visibility callback can still refer to the departed, hung app.
+function Host:_appHidden(app)
+  if not app then return nil end
+  local element = moduleCall(self.hs.axuielement.applicationElement, app)
+  if element and call(element, "setTimeout", 0.005) then return booleanOrNil(call(element, "attributeValue", "AXHidden")) end
+end
+
 function Host:_metadata(window, origin, spaceId, spaceType)
   local app, id = call(window, "application"), call(window, "id")
   local pid = call(app, "pid")
   local nativeFullscreen = booleanOrNil(call(window, "isFullScreen"))
   local minimized = booleanOrNil(call(window, "isMinimized"))
-  local appHidden = booleanOrNil(call(app, "isHidden"))
+  local appHidden = self:_appHidden(app)
   if minimized == nil or appHidden == nil then return nil end
   if (spaceType == "fullscreen" and nativeFullscreen ~= true)
     or (spaceType == "user" and nativeFullscreen == true) then return nil end
@@ -1002,7 +1014,7 @@ function Host:_trackValidity()
   local record = id and self.handles[id]
   local app = record and self.appResources[record.pid]
   local minimized = record and call(record.handle, "isMinimized")
-  local hidden = app and call(app.app, "isHidden")
+  local hidden = app and self:_appHidden(app.app)
   local fullscreen = record and call(record.handle, "isFullScreen")
   if not self.started or not record or not record.active or not app or not app.active
     or not self.managedObservers[id] or self.presentationWindow ~= record.handle
@@ -1141,15 +1153,41 @@ function Host:_checkWindowValidity(id, record, provisional)
   return false
 end
 
+local function readFocusedWindow(hs)
+  local ax = hs.axuielement
+  -- On Space activation and chooser dismissal even AXFocusedApplication on
+  -- the system element can wait on the foreground process. Check that it can
+  -- answer first. This is NOT focus authority (e.g. a background app's panel).
+  local front = moduleCall(hs.application.frontmostApplication)
+  if front then
+    local probe = ax.applicationElement(front)
+    if not probe or not probe:setTimeout(0.010) then return false end
+    local _, err = probe:attributeValue("AXFocusedWindow")
+    if err then return false end
+  end
+  -- Match hs.window.focusedWindow's global AX source, not the frontmost app.
+  -- Setting a timeout on the system-wide object would change the global default.
+  if not ax then return false end
+  local system = ax.systemWideElement()
+  local app, err = system:attributeValue("AXFocusedApplication")
+  if err then return false end
+  if app == nil then return true end
+  if not app:setTimeout(0.010) then return false end
+  local element, windowErr = app:attributeValue("AXFocusedWindow")
+  if windowErr then return false end
+  if element == nil then return true end
+  if not element:setTimeout(0.010) then return false end
+  local window = element:asHSWindow()
+  return window ~= nil, window
+end
+
 function Host:observeFocus(expectedId, mainPid, expectedRecord)
   -- A close can omit AX destruction yet leave an invalid exact AX resource.
   -- Reduce that fact before macOS fallback focus can redirect source recovery.
   if expectedId == nil and not mainPid and self.windowCallback then self:_checkPreviousFocus() end
   self:_record("targetedFocusQueries")
-  local reader = self.hs.window and self.hs.window.focusedWindow
-  if type(reader) ~= "function" then return false end
-  local ok, focused = pcall(reader)
-  if not ok or not self.windowCallback then return false end
+  local ok, known, focused = pcall(readFocusedWindow, self.hs)
+  if not ok or not known or not self.windowCallback then return false end
   if focused == nil then
     if expectedId ~= nil or mainPid then return false end
     self:_observePresentation(nil, nil, nil, nil)
@@ -1219,7 +1257,7 @@ function Host:unminimize(window, lease, spaceId, authorized, provisionalEligible
   if not current() or self:_checkWindowValidity(id, record, provisionalEligible ~= nil) ~= true then return false end
   local owner, kind = self:_owner(id)
   if owner ~= spaceId or kind ~= "user" or call(window, "isFullScreen") ~= false
-    or call(window, "isMinimized") ~= true or call(app and app.app, "isHidden") ~= false
+    or call(window, "isMinimized") ~= true or self:_appHidden(app and app.app) ~= false
     or not current() then return false end
   if provisionalEligible then
     local metadata = self:_metadata(window, "bootstrap", owner, kind)
@@ -1258,7 +1296,7 @@ function Host:focus(window, lease, spaceId, fullscreen, fullscreenOwner, restore
         or (not fullscreen and (kind ~= "user" or owner ~= spaceId)) then return end
       if restoredAuthority then
         local app = self.appResources[record.pid]
-        if call(window, "isMinimized") ~= false or call(app and app.app, "isHidden") ~= false
+        if call(window, "isMinimized") ~= false or self:_appHidden(app and app.app) ~= false
           or not restoredAuthority() then return end
       end
       if not self:current(requestedId, lease, record.appLease, record.pid) then return end
@@ -1274,10 +1312,14 @@ function Host:execute(adapter, intents, current)
   for _, intent in ipairs(intents) do
     if not current or current(intent) then
     local record = self.handles[intent.windowId]
-    if record and (intent.lease == nil or intent.lease == record.lease) then
-      self:_checkWindowValidity(intent.windowId, record)
+    -- focus() validates its own exact target. For geometry, a nonreply from
+    -- the validity read must not lead to more synchronous calls to that peer.
+    local responsive = true
+    if intent.kind == "frame" and record and (intent.lease == nil or intent.lease == record.lease)
+      and self.managedObservers[intent.windowId] then
+      responsive = self:_checkWindowValidity(intent.windowId, record) == true
     end
-    if not current or current(intent) then
+    if responsive and (not current or current(intent)) then
     -- Composition effects are scoped to the committed target descriptor; an
     -- adapter ID cache alone cannot prove the current resource owns this Space.
     local target = { windowId = intent.windowId, spaceId = intent.spaceId, lease = intent.lease }

@@ -662,7 +662,8 @@ function Tenbucks:_submitCommand(command)
         end
         return WindowChooser.filter(rows, query)
       end,
-        function(choice) return self:_chooseWindow(choice) end)
+        function(choice) return self:_chooseWindow(choice) end,
+        function() if self.started and self.host then self.host:observeFocus() end end)
     end
     self.windowChooser:show(); return true
   end
