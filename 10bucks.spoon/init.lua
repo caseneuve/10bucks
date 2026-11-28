@@ -301,6 +301,12 @@ function Tenbucks:_afterCoreEvent(event, eventCore)
     if target and self:_targetIsManaged(target) then
       self.focusHistory:observe(target)
       if not self.focusHistory:pending() then self:_stopManagedFocusTimer() end
+      local handoff = self.previousHandoff
+      if handoff and self.context.regularSpaceId == target.spaceId then
+        self:_clearPreviousHandoff()
+        if event.applicationPid == handoff.pid and not self.focusHistory:pending()
+          and self:_targetIsManaged(handoff.source) then self:_focusManagedTarget(handoff.source) end
+      end
     end
   end
 end
@@ -491,8 +497,52 @@ function Tenbucks:_deliverEvent(event, handle)
   return true
 end
 
-function Tenbucks:_focusManagedPrevious()
+function Tenbucks:_clearPreviousHandoff()
+  if self.previousHandoff then self.previousHandoff.timer:stop(); self.previousHandoff = nil end
+end
+
+function Tenbucks:_focusManagedPrevious(creating)
+  if self.previousHandoff then return true end
+  if not self.focusHistory:pending() then
+    local history = self.suspended and self.focusHistory:snapshot()
+    local last = history and history[#history]
+    local source = last and self.focusHistory:unplacedTarget(last.windowId)
+    if last and not source and #history >= 2 then
+      -- AX may already have appended the regular destination while the source
+      -- Space is still active. Its predecessor is then the fullscreen origin.
+      last = history[#history - 1]
+      source = self.focusHistory:unplacedTarget(last.windowId)
+    end
+    local observed = self.host:observeFocus()
+    -- During an external fullscreen handoff the browser can be frontmost
+    -- while AX still has no focused window. Do not skip the fullscreen source
+    -- or send focus into a Space animation that has yet to reach its destination.
+    if observed and source and not source.uncertain and not creating
+      and source.target.spaceId == self.context.nativeSpaceId then
+      local front = hs.application.frontmostApplication and hs.application.frontmostApplication()
+      local pid = front and front:pid()
+      local actual = self.actualPresentation or {}
+      if pid and pid ~= source.pid and (not actual.id or actual.applicationPid == pid) then
+        local exact = self.handleRegistry:target(last.windowId)
+        if exact and self:_targetIsManaged(exact) then
+          local handoff = { source = exact, pid = pid }
+          self.previousHandoff = handoff
+          handoff.timer = hs.timer.doAfter(1.5, function()
+            if self.previousHandoff == handoff then self:_clearPreviousHandoff() end
+          end)
+          return true
+        end
+      end
+    end
+  end
   local target = self.focusHistory:previous(function(candidate) return self:_targetIsManaged(candidate) end)
+  if creating then
+    local core = target and self.cores[target.spaceId]
+    local window = core and core:state().manager.windows[target.windowId]
+    if not window or core ~= self.core or self.suspended or window.lifecycle.nativeFullscreen then
+      return false, "desktop-creation-pending"
+    end
+  end
   if not target then return false, "no-previous-managed-window" end
   return self:_focusManagedTarget(target)
 end
@@ -652,6 +702,7 @@ function Tenbucks:_chooseWindow(choice)
 end
 
 function Tenbucks:_submitCommand(command)
+  if command.type ~= "FocusManagedPrevious" then self:_clearPreviousHandoff() end
   if command.type == "OpenWindowChooser" then
     if not self.started then return false, "not-started" end
     if not self.windowChooser then
@@ -681,16 +732,8 @@ function Tenbucks:_submitCommand(command)
     end)
   end
   if command.type == "FocusManagedPrevious" then
-    if operation then
-      if not operation.creating then return false, "desktop-switch-pending" end
-      local target = self.focusHistory:previous(function(candidate) return self:_targetIsManaged(candidate) end)
-      local targetCore = target and self.cores[target.spaceId]
-      local window = targetCore and targetCore:state().manager.windows[target.windowId]
-      if not target or targetCore ~= self.core or self.suspended or not window or window.lifecycle.nativeFullscreen then
-        return false, "desktop-creation-pending"
-      end
-    end
-    return self:_withEffectBatch(function() return self:_focusManagedPrevious() end)
+    if operation and not operation.creating then return false, "desktop-switch-pending" end
+    return self:_withEffectBatch(function() return self:_focusManagedPrevious(operation and operation.creating) end)
   end
   if self.suspended or not self.core then return false, "native-fullscreen-has-no-regular-layout" end
   if command.type == "MoveFocusedToOther" then
@@ -939,6 +982,7 @@ function Tenbucks:start()
 end
 
 function Tenbucks:stop()
+  self:_clearPreviousHandoff()
   self.started, self.starting = false, nil
   if self.managedFocusTimer then self.managedFocusTimer:stop(); self.managedFocusTimer = nil end
   if self.contextSubscription then self.contextSubscription.detach() end

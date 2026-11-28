@@ -1,7 +1,7 @@
 -- POC-010: native fullscreen is independently ready but has no regular slot.
 -- Native focus can confirm before the Space callback; no callback is injected
 -- inside enumeration. Fullscreen exit ordering is also recorded in POC-001/003.
-local function setup(retained)
+local function setup(retained, separateApps)
   local f = { fullscreen = not retained, activeSpace = retained and "regular" or "full", focuses = {}, frames = {}, watchers = {}, scans = 0, queries = 0, timers = {} }
   local function watcher(callback)
     return { callback = callback, start = function() end, stop = function(self) self.stopped = true end }
@@ -12,10 +12,12 @@ local function setup(retained)
     allWindows = function() return {} end }
   local dockElement = { attributeValue = function(_, name) if name == 'AXChildren' then return {} end end }
   local windows = {}
+  local browser = separateApps and setmetatable({ pid = function() return 42 end,
+    allWindows = function() return { windows[2] } end }, { __index = app }) or app
   local function owner(id) return id == 1 and f.fullscreen and "full" or "regular" end
   for id = 1, 2 do
     local window = { isMinimized = function() return f.minimized == true end, id = function() return id end, title = function() return "fixture" end,
-      application = function() return app end, role = function() return "AXWindow" end,
+      application = function() return id == 2 and browser or app end, role = function() return "AXWindow" end,
       subrole = function() return "AXStandardWindow" end,
       isFullScreen = function() return id == 1 and f.fullscreen end,
       newWatcher = function(_, callback) local w = watcher(callback); f.watchers[id] = w; return w end,
@@ -29,7 +31,7 @@ local function setup(retained)
     }
     windows[id] = window
   end
-  app.allWindows = function() f.scans = f.scans + 1; return windows end
+  app.allWindows = function() f.scans = f.scans + 1; return separateApps and { windows[1] } or windows end
   app.newWatcher = function(_, callback) f.appWatcher = watcher(callback); return f.appWatcher end
   f.focused = windows[1]
   local screen = { getUUID = function() return "built-in" end, frame = function() return { x = 0, y = 0, w = 100, h = 80 } end, fullFrame = function() return { x = 0, y = 0, w = 100, h = 80 } end }
@@ -45,7 +47,9 @@ local function setup(retained)
       watcher = { new = function(callback) f.contextWatcher = watcher(callback); return f.contextWatcher end } },
     axuielement = { applicationElement = function(application)
       if application == dock then return dockElement end
-      return { setTimeout = function(self) return self end, attributeValue = function(_, key) assert(key == "AXHidden"); return application:isHidden() end }
+      return { setTimeout = function(self) return self end, attributeValue = function(_, key)
+        if key == "AXFocusedWindow" then return f.focused end
+        assert(key == "AXHidden"); return application:isHidden() end }
     end,
       systemWideElement = function() return { attributeValue = function(_, key)
         assert(key == "AXFocusedApplication"); f.queries = f.queries + 1
@@ -75,7 +79,8 @@ local function setup(retained)
     window = { list = function() local rows = {}; for id in ipairs(windows) do if owner(id) == f.activeSpace then
         rows[#rows + 1] = { kCGWindowNumber = id, kCGWindowOwnerPID = 41 } end end; return rows end },
     application = { applicationsForBundleID = function(bundle) assert(bundle == 'com.apple.dock'); return { dock } end,
-      runningApplications = function() return { app } end, applicationForPID = function(pid) return pid == 41 and app or nil end,
+      runningApplications = function() return separateApps and { app, browser } or { app } end,
+      applicationForPID = function(pid) return pid == 41 and app or pid == 42 and browser or nil end,
       watcher = { new = function(callback)
         local object = watcher(callback)
         if not f.life or f.life.stopped then f.life = object else f.dockLife = object end
@@ -93,7 +98,7 @@ local function setup(retained)
     hotkey = { bind = function() return { delete = function() end } end },
   }
   local discovery = { inventory = function()
-    local rows = {}; for id in ipairs(windows) do rows[#rows + 1] = { windowId = id, pid = 41, layer = 0 } end
+    local rows = {}; for id in ipairs(windows) do rows[#rows + 1] = { windowId = id, pid = windows[id]:application():pid(), layer = 0 } end
     return rows
   end, create = function() error("all fixture windows exposed") end }
   local ten = dofile("10bucks.spoon/init.lua").new({create=function()return {set=function()end,poll=function()return {}end,stop=function()end}end}, discovery):configure({ builtInDisplayUUID = "built-in" }):start()
@@ -277,12 +282,47 @@ return {
     f.contextWatcher.callback(); assert(ten.suspended)
     local queries, scans = f.queries, f.scans
     f:previous(); assert(f.focuses[#f.focuses] == 2 and not ten.focusHistory:pending())
-    assert(f.queries == queries + 1 and f.scans == scans)
+    assert(f.queries == queries + 2 and f.scans == scans) -- origin, then post-effect confirmation
     assert(not core:state().manager.focus.desiredBySpace.regular.pending)
     f.contextWatcher.callback(); assert(ten.core == core and not ten.suspended)
     f:previous(); assert(f.focuses[#f.focuses] == 1)
     assert(core:state().manager.windows[1] == nil and f.frames[1] == nil)
     ten:stop()
+  end,
+  ["FOCUS-005 FS-005: external link reaches a regular window before focus and Space callbacks"] = function()
+    local f, ten = setup() -- fullscreen source 1; regular destination 2 already managed
+    f:activateRegular(); assert(f:choose(1)); f.contextWatcher.callback()
+    assert(ten.suspended and ten.focusHistory:snapshot()[2].windowId == 1)
+    f.focused = f.windows[2] -- external native handoff, still showing the fullscreen Space
+    f:previous()
+    assert(f.focuses[#f.focuses] == 1 and f.focused == f.windows[1])
+    f:previous()
+    assert(f.focused == f.windows[2] and not ten.focusHistory:pending())
+    ten:stop()
+  end,
+  ["FOCUS-005 FS-005: previous during an AX-empty fullscreen departure waits for the receiving window"] = function()
+    for _, action in ipairs({ "complete", "already-observed", "expire", "supersede" }) do
+      local f, ten = setup(false, true)
+      f:activateRegular(); assert(f:choose(1)); f.contextWatcher.callback()
+      local count = #f.focuses
+      f.focused = nil -- browser frontmost, no global AX window during the Space animation
+      hs.application.frontmostApplication = function() return f.windows[2]:application() end
+      if action == "already-observed" then
+        f.focused = f.windows[2]; assert(ten.host:observeFocus())
+        assert(ten.suspended and ten.focusHistory:snapshot()[2].windowId == 2)
+      end
+      f:previous(); f:previous(); assert(#f.focuses == count and ten.previousHandoff)
+      local timer = ten.previousHandoff.timer
+      if action == "expire" then timer.callback()
+      elseif action == "supersede" then ten:_submitCommand({ type = "FocusNext" }) end
+      f:activateRegular()
+      assert(not ten.previousHandoff and timer.stopped)
+      if action == "complete" or action == "already-observed" then
+        assert(#f.focuses == count + 1 and f.focused == f.windows[1])
+        f.contextWatcher.callback(); f:previous(); assert(f.focused == f.windows[2])
+      else assert(#f.focuses == count and f.focused == f.windows[2]) end
+      ten:stop()
+    end
   end,
   ["FOCUS-005 FOCUS-006: unconfirmed fullscreen previous repeats its target, not an older history entry"] = function()
     local f, ten = setup(); f:activateRegular(); f.delayFocus = true

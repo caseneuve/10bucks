@@ -184,7 +184,7 @@ Focus recency is filtered to surviving members of the physical source after stru
 
 ### FOCUS-005 — Global previous window
 
-The previous-window command uses managed global focus history only. It may cross Spaces, unminimize a window, unhide its application, or enter its native fullscreen Space. Repeated invocation toggles according to actual managed focus observations. Independently admitted native-fullscreen windows participate even when they have never had a regular layout slot. Readiness alone MUST NOT insert or reorder history. Dead entries are skipped/removed.
+The previous-window command uses managed global focus history only. It may cross Spaces, unminimize a window, unhide its application, or enter its native fullscreen Space. Repeated invocation toggles according to actual managed focus observations. If an external link hands focus from a managed native-fullscreen window to a browser on a regular desktop, previous returns to that exact fullscreen window. A key received during the handoff must not skip the source merely because the destination focus notification is late. Independently admitted native-fullscreen windows participate even when they have never had a regular layout slot. Readiness alone MUST NOT insert or reorder history. Dead entries are skipped/removed.
 
 ### FOCUS-006 — Effect ordering and mouse focus
 

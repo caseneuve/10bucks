@@ -654,7 +654,7 @@ return {
   ["CMD-006: structural pending permits only active regular managed previous target"] = function()
     local f,ten=workspaceSetup();assert(ten:_submitCommand({type='CreateRegularDesktop'}))
     local original=ten.focusHistory.previous;local focused=0
-    ten._focusManagedPrevious=function()focused=focused+1;return true end
+    ten._focusManagedTarget=function()focused=focused+1;return true end
     ten.focusHistory.previous=function()return {spaceId='next-space',windowId=9}end
     assert(not ten:_submitCommand({type='FocusManagedPrevious'}));assert(focused==0)
     ten.focusHistory.previous=function()return {spaceId='space',windowId=9}end
@@ -1786,7 +1786,13 @@ return {
         frame = function() return { x = 0, y = 0, w = 100, h = 80 } end, setFrame = function() end }
       ten.handleRegistry:remember(10, "next-space", otherHandle, 10)
       focus(ten, 10)
-      if confirmImmediately then f.focusedWindow = f.window end
+      if confirmImmediately then
+        -- The native target becomes focused on effect, not before the key.
+        local original = f.window.focus
+        f.window.focus = function(...) original(...); f.focusedWindow = f.window end
+        local other = otherHandle.focus
+        otherHandle.focus = function(...) other(...); f.focusedWindow = otherHandle end
+      end
       assert(ten:_submitCommand({ type = "FocusManagedPrevious" }))
       if not confirmImmediately then
         local targetDesired = firstCore:state().manager.focus.desiredBySpace.space
@@ -1807,7 +1813,6 @@ return {
           assert(ten.focusHistory:pending() == nil and not firstCore:state().manager.focus.desiredBySpace.space.pending)
           f.appWatcher.callback(f.window, "AXFocusedWindowChanged") -- later real callback
           assert(ten.focusHistory:pending() == nil and not firstCore:state().manager.focus.desiredBySpace.space.pending)
-          f.focusedWindow = otherHandle
           assert(ten:_submitCommand({ type = "FocusManagedPrevious" }))
           assert(otherFocuses() == 1 and ten.focusHistory:pending() == nil)
           f.activeSpace, f.members, f.owners = "space", { 9 }, { "space" }
@@ -1839,7 +1844,7 @@ return {
           assert(ten.core == firstCore and not ten.core:state().manager.focus.desiredBySpace.space.pending)
           local queries = f.focusedWindowQueries
           assert(ten:_submitCommand({ type = "FocusManagedPrevious" }))
-          assert(otherFocuses() == 1 and f.focusedWindowQueries == queries + 1 and ten.focusHistory:pending().windowId == 10)
+          assert(otherFocuses() == 1 and f.focusedWindowQueries == queries + 2 and ten.focusHistory:pending().windowId == 10)
           ten:stop()
         end,
       },
