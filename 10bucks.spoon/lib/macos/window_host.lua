@@ -239,8 +239,10 @@ function Host:_metadata(window, origin, spaceId, spaceType)
   local minimized = booleanOrNil(call(window, "isMinimized"))
   local appHidden = self:_appHidden(app)
   if minimized == nil or appHidden == nil then return nil end
+  local record = self.handles[id]
   if (spaceType == "fullscreen" and nativeFullscreen ~= true)
-    or (spaceType == "user" and nativeFullscreen == true) then return nil end
+    or (spaceType == "user" and (nativeFullscreen == true
+      or (record and record.needsRegularOwner and nativeFullscreen ~= false))) then return nil end
   local element = self.hs.axuielement.windowElement(window)
   if id == nil or pid == nil or not element then return nil end
   local modal = moduleCall(element.attributeValue, element, "AXModal")
@@ -358,6 +360,23 @@ function Host:_creationReady(window, origin, callback, waitForCreation)
   if waitForCreation then schedule(true) else guardedAttempt() end
 end
 
+function Host:_observeFullscreen(id, record, fullscreen)
+  if type(fullscreen) ~= "boolean" or fullscreen == record.knownFullscreen then return false end
+  record.knownFullscreen, self.frames[id] = fullscreen, nil
+  if fullscreen then record.needsRegularOwner = {} end
+  return true
+end
+
+local function settleReadyRecord(record, metadata, accepted, needsRegularOwner)
+  if accepted == "provisional" then record.provisional = true
+  elseif accepted == "excluded" or accepted == true then record.provisional = nil end
+  -- Completion from an older exit cannot clear a reentrant fullscreen entry.
+  if accepted == true and metadata.spaceType == "user" and metadata.nativeFullscreen == false
+    and record.needsRegularOwner == needsRegularOwner then
+    record.needsRegularOwner = nil
+  end
+end
+
 function Host:_ready(window, origin, callback, membershipSet, token)
   local id = call(window, "id")
   if id == nil or (membershipSet and not membershipSet[id]) then return "rejected" end
@@ -365,8 +384,12 @@ function Host:_ready(window, origin, callback, membershipSet, token)
   -- A complete discovery still enumerates a conflicting same-PID app, but it
   -- cannot reuse the retained app lifetime to admit that app's windows.
   if not self:_acceptApp(call(window, "application")) then return "rejected" end
+  local retained = self.handles[id]
+  local priorFullscreen = retained and retained.knownFullscreen
+  local priorOwnerToken = retained and retained.needsRegularOwner
   local spaceId, spaceType
-  if membershipSet then spaceId, spaceType = self.context.regularSpaceId, "user"
+  -- Activation membership is a discovery hint, not sole ownership on exit.
+  if membershipSet and not priorOwnerToken then spaceId, spaceType = self.context.regularSpaceId, "user"
   else spaceId, spaceType = self:_owner(id) end
   if not spaceId then return "uncertain" end
   if token and not self:_readinessCurrent(token) then return "rejected" end
@@ -374,7 +397,6 @@ function Host:_ready(window, origin, callback, membershipSet, token)
   if not metadata then return "uncertain" end
   -- A membership snapshot is not proof of sole regular ownership for a
   -- provisional row (or its subsequent independent reclassification).
-  local retained = self.handles[id]
   if membershipSet and ((metadata.minimized and metadata.subrole == "AXDialog") or (retained and retained.provisional)) then
     local owner, kind = self:_owner(id)
     if owner ~= spaceId or kind ~= "user" then return "uncertain" end
@@ -389,7 +411,12 @@ function Host:_ready(window, origin, callback, membershipSet, token)
     if not self:_readinessCurrent(token, record) then return "rejected" end
     -- No native operation between the pure authority check and publication.
   end
+  if (retained and retained ~= record) or not self:current(id, record.lease, record.appLease, record.pid) then return "rejected" end
+  -- Native reads above can have delivered a fullscreen transition reentrantly.
+  if record.knownFullscreen ~= priorFullscreen or record.needsRegularOwner ~= priorOwnerToken then return "uncertain" end
   -- Publication may defer; keep the same candidate identity and retry budget.
+  self:_observeFullscreen(id, record, metadata.nativeFullscreen)
+  local needsRegularOwner = record.needsRegularOwner
   local ok, accepted = pcall(callback, { kind = "ready", metadata = metadata, handle = window, resource = record.lease,
     appResource = record.appLease, creationGraceElapsed = token and token.attempts > 1,
     tabGroup = tabGroup, tabOwners = tabOwners })
@@ -397,8 +424,7 @@ function Host:_ready(window, origin, callback, membershipSet, token)
   if token and not deferred and self.readiness[id] == token then self:_cancelReadiness(id) end
   if not ok then error(accepted, 0) end
   if deferred then return accepted end
-  if accepted == "provisional" then record.provisional = true
-  elseif accepted == "excluded" or accepted == true then record.provisional = nil end
+  settleReadyRecord(record, metadata, accepted, needsRegularOwner)
   if accepted == "excluded" then return accepted end
   return accepted == false and "rejected" or "ready"
 end
@@ -415,7 +441,7 @@ function Host:subscribeWindow(window, callback)
   -- The AX element is retained only for metadata; wrapper source is not evidence
   -- that a different userdata exposes the same method (Canary A proved it does not).
   if not id or type(window.newWatcher) ~= "function" then return nil end
-  local knownFullscreen = call(window, "isFullScreen")
+  self:_observeFullscreen(id, record, call(window, "isFullScreen"))
   -- Attachment currentness is narrower than the accepted window lifetime. A
   -- watcher whose start failed may still deliver a queued callback after retry.
   local attachment = {}
@@ -443,9 +469,9 @@ function Host:subscribeWindow(window, callback)
         presentationResource = self.presentationWindow == window and self.presentationLease or nil })
     elseif event == "AXWindowResized" then
       local fullscreen = call(window, "isFullScreen")
-      if type(fullscreen) == "boolean" and fullscreen ~= knownFullscreen then
+      if self:_observeFullscreen(id, record, fullscreen) then
         if fullscreen and self.validityTarget and self.validityTarget.record == record then self:_cancelValidity() end
-        knownFullscreen = fullscreen; self.frames[id] = nil; callback({ kind = fullscreen and "enteredNativeFullscreen" or "exitedNativeFullscreen", id = id, resource = record.lease,
+        callback({ kind = fullscreen and "enteredNativeFullscreen" or "exitedNativeFullscreen", id = id, resource = record.lease,
           presentationResource = self.presentationWindow == window and self.presentationLease or nil })
       end
     elseif kinds[event] == "titleChanged" then callback({ kind = "titleChanged", id = id, title = call(window, "title") or "", resource = record.lease,
@@ -468,7 +494,7 @@ function Host:subscribeWindow(window, callback)
     ownedSubscription.detach()
   end }
   record.windowAttachment = attachment
-  subscription.initialNativeFullscreen, subscription.resource = knownFullscreen, record.lease
+  subscription.initialNativeFullscreen, subscription.resource = record.knownFullscreen, record.lease
   record.subscription = subscription
   -- A full lifecycle observer supersedes the focused-excluded title-only one.
   if self.presentationId == id and self.presentationWindow == window and self.presentationSubscription then
@@ -837,17 +863,22 @@ end
 
 function Host:probeReadiness(id, callback)
   local record = self.handles[id]
+  local priorFullscreen = record and record.knownFullscreen
+  local priorOwnerToken = record and record.needsRegularOwner
   local spaceId, spaceType
   if record then spaceId, spaceType = self:_owner(id) end
   local metadata = spaceId and self:_metadata(record.handle, "targetedReadiness", spaceId, spaceType)
+  local tabGroup, tabOwners
   if metadata then
     self:_remember(record.handle)
-    local tabGroup, tabOwners
     if spaceType == "user" then tabGroup, tabOwners = self:_tabFacts(id, record, true) end
-    if not self:current(id, record.lease, record.appLease, record.pid) then return { detach = function() end } end
+  end
+  if metadata and self:current(id, record.lease, record.appLease, record.pid)
+    and record.knownFullscreen == priorFullscreen and record.needsRegularOwner == priorOwnerToken then
+    self:_observeFullscreen(id, record, metadata.nativeFullscreen)
+    local needsRegularOwner = record.needsRegularOwner
     local admitted = callback(metadata, record.handle, record.lease, record.appLease, tabGroup, tabOwners)
-    if admitted == "provisional" then record.provisional = true
-    elseif admitted == "excluded" or admitted == true then record.provisional = nil end
+    settleReadyRecord(record, metadata, admitted, needsRegularOwner)
     -- Admission does not change MRU. Observe again only after the independent
     -- fullscreen readiness transaction, guarding against intervening focus.
     if admitted == true and spaceType == "fullscreen" then self:observeFocus(id)
@@ -1218,8 +1249,10 @@ function Host:observeFocus(expectedId, mainPid, expectedRecord)
   if record then tabGroup, tabOwners = self:_tabFacts(actualId, record, false, mainPid ~= nil) end
   if mainPid and tabGroup == nil and not tabOwners then return false end
   self:_observePresentation(focused, actualId, pid, app)
+  local fullscreen = call(focused, "isFullScreen")
   self.windowCallback({ kind = "focus", id = actualId, title = call(focused, "title"),
-    applicationName = call(app, "name"), applicationPid = pid, nativeFullscreen = call(focused, "isFullScreen") == true,
+    applicationName = call(app, "name"), applicationPid = pid, nativeFullscreen = fullscreen == true,
+    needsRegularOwner = expectedId == nil and record and record.needsRegularOwner ~= nil and fullscreen == false,
     resource = record and record.lease, appResource = appRecord and appRecord.lease, presentationResource = self.presentationLease,
     tabGroup = tabGroup, tabOwners = tabOwners })
   self:_trackValidity()

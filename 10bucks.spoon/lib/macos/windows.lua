@@ -323,7 +323,7 @@ function Windows:_window(observation, generation)
         appResource = observation.appResource, presentationResource = observation.presentationResource,
         nativeFullscreen = observation.nativeFullscreen == true, tabGroup = observation.tabGroup, tabOwners = observation.tabOwners })
       if observation.id ~= nil and (not observation.tabGroup or entry) then
-        self:_probe(observation.id, generation, entry and entry.creationFullscreen ~= nil)
+        self:_probe(observation.id, generation, observation.needsRegularOwner or (entry and entry.creationFullscreen ~= nil))
       end
     end
     if observation.tabGroup then self.withTransaction(emitFocus) else emitFocus() end

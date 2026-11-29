@@ -257,10 +257,14 @@ return {
     f.contextWatcher.callback()
     assert(ten.suspended and ten.focusHistory:unplacedTarget(9) and timers[2].stopped)
     assert(not source:state().manager.windows[9] and not ten.cores.full and f.frames == 0)
-    f.fullscreen, f.owners, f.activeSpace, f.members = false, { "next-space" }, "next-space", { 9 }
-    f.contextWatcher.callback()
+    f.fullscreen, f.owners = false, {}
     f.windowWatcher.callback(nil, "AXWindowResized")
-    f.appWatcher.callback(f.window, "AXWindowCreated")
+    assert(ten.suspended and not ten.actualPresentation.nativeFullscreen)
+    f.activeSpace, f.members = "next-space", { 9 } -- membership hint alone cannot settle exit
+    f.contextWatcher.callback()
+    assert(ten.focusHistory:unplacedTarget(9) and not ten.core:state().manager.windows[9] and f.frames == 0)
+    f.owners = { "next-space" }
+    f.appWatcher.callback(f.window, "AXFocusedWindowChanged")
     assert(not ten.focusHistory:unplacedTarget(9) and not source:state().manager.windows[9])
     assert(ten.core:state().manager.windows[9].placementSpaceId == "next-space")
     assert(f.fullscreenWrites == 1 and f.frames > 0)
@@ -807,14 +811,17 @@ return {
       { id = function() return 10 end, frame = function() return f.actual end, setFrame = function() end, focus = function() end })
     focus(ten, 10); focus(ten, 9)
     f.fullscreen, f.owners = true, { 'full' }
+    f.windowWatcher.callback(nil, 'AXWindowResized')
     ten.host:_ready(f.window, 'targetedReadiness', ten.host.windowCallback)
     f:activate('full'); f.focusedWindow = f.window; ten.host:observeFocus()
     local before = ten.focusHistory:snapshot()
     assert(#before == 2 and before[1].windowId == 10 and before[2].windowId == 9 and before[2].spaceId == 'full')
     assert(ten.focusHistory:unplacedTarget(9) and ten:_targetIsManaged({ windowId = 9, spaceId = 'full' }))
-    f.fullscreen, f.owners = false, { 'next-space' }; f:activate('next-space')
-    ten.host:_ready(f.window, 'targetedReadiness', ten.host.windowCallback)
+    f.fullscreen, f.owners = false, { 'next-space' }
+    f.windowWatcher.callback(nil, 'AXWindowResized') -- ownership changes before regular Space activation
     assert(ten.cores.space == source and not source:state().manager.windows[9], 'cross-scope exit must retire old membership, not source Core')
+    assert(ten.suspended and f.frames == 1, 'inactive destination must not project frames')
+    f:activate('next-space')
     assert(not ten.focusHistory:unplacedTarget(9), 'successful regular relocation retained stale fullscreen record')
     assert(#ten.focusHistory:unplacedTargets() == 0)
     local window = ten.core:state().manager.windows[9]
@@ -829,6 +836,94 @@ return {
     assert(not ten.handleRegistry:target(9) and not ten.focusHistory:unplacedTarget(9) and not ten.core:state().manager.windows[9])
     assert(#ten.focusHistory:snapshot() == 1 and ten.focusHistory:snapshot()[1].windowId == 10)
     ten:stop()
+  end,
+  ["FS-002 FS-005 WIN-005: unresolved resize keeps source unavailable until same-Space readiness or death"] = function()
+    for _, outcome in ipairs({ 'immediate', 'focus', 'destroy' }) do
+      local f, ten = workspaceSetup()
+      f.focusedWindow = f.window; f.appWatcher.callback(f.window, 'AXFocusedWindowChanged')
+      local source, lease = ten.core, ten.handleRegistry:target(9).lease
+      f.fullscreen, f.owners = true, {} -- resize may precede a confirmed fullscreen route
+      f.windowWatcher.callback(nil, 'AXWindowResized')
+      assert(source:state().manager.windows[9].lifecycle.nativeFullscreen and ten.actualPresentation.nativeFullscreen)
+      if outcome == 'destroy' then
+        hs.spaces.spaceType = function(id) return id == 'full' and 'fullscreen' or 'user' end
+        f.owners = { 'full' }
+        ten.host:_ready(f.window, 'targetedReadiness', ten.host.windowCallback)
+        assert(ten.handleRegistry:target(9).spaceId == 'full')
+      end
+      f.actual = { x = 7, y = 0, w = 1, h = 1 }
+      local frames, focuses = f.frames, f.focuses
+      f.fullscreen, f.owners = false, outcome == 'immediate' and { 'space' } or {}
+      f.windowWatcher.callback(nil, 'AXWindowResized')
+      assert(not ten.actualPresentation.nativeFullscreen, 'raw exit still updates actual presentation')
+      if outcome ~= 'immediate' then
+        assert(source:state().manager.windows[9].lifecycle.nativeFullscreen, 'unresolved exit exposed saved slot')
+        assert(f.frames == frames, 'unresolved exit wrote source geometry')
+        source:submit({ type = 'Reflow' })
+        assert(f.frames == frames, 'explicit reflow must not project unresolved window')
+      end
+      if outcome == 'focus' then
+        f.owners = { 'space' }
+        f.appWatcher.callback(f.window, 'AXFocusedWindowChanged') -- no Space activation to reconcile
+      end
+      if outcome ~= 'destroy' then
+        assert(not source:state().manager.windows[9].lifecycle.nativeFullscreen)
+        local order = source:state().coordinators.space.layouts.stack.members
+        assert(#order == 1 and order[1] == 9 and f.frames == frames + 1 and f.focuses == focuses)
+        assert(ten.handleRegistry:target(9).lease == lease)
+      end
+      if outcome == 'immediate' then
+        hs.spaces.spaceType = function(id) return id == 'full' and 'fullscreen' or 'user' end
+        f.fullscreen, f.owners = true, { 'full' }
+        ten.host:_ready(f.window, 'targetedReadiness', ten.host.windowCallback) -- entry resize omitted
+        assert(ten.actualPresentation.nativeFullscreen and source:state().manager.windows[9].lifecycle.nativeFullscreen)
+        f.fullscreen, f.owners, f.actual = false, { 'space' }, { x = 7, y = 0, w = 1, h = 1 }
+        local write = f.window.setFrame
+        f.window.setFrame = function(...)
+          write(...); f.fullscreen, f.owners = true, {}
+          f.windowWatcher.callback(nil, 'AXWindowResized') -- reenter during exit projection
+        end
+        f.windowWatcher.callback(nil, 'AXWindowResized')
+        f.window.setFrame = write
+        assert(ten.actualPresentation.nativeFullscreen and source:state().manager.windows[9].lifecycle.nativeFullscreen)
+        f.fullscreen = false; f.windowWatcher.callback(nil, 'AXWindowResized')
+        f.owners = { 'space' }; f.appWatcher.callback(f.window, 'AXFocusedWindowChanged')
+        assert(not ten.actualPresentation.nativeFullscreen and not source:state().manager.windows[9].lifecycle.nativeFullscreen)
+      end
+      f.windowWatcher.callback(nil, 'AXUIElementDestroyed')
+      assert(not source:state().manager.windows[9] and not ten.focusHistory:unplacedTarget(9))
+      assert(not ten.handleRegistry:target(9) and #ten.focusHistory:snapshot() == 0)
+      ten:stop()
+    end
+  end,
+  ["FS-002: readiness discards regular metadata acquired across fullscreen reentry"] = function()
+    for _, viaResize in ipairs({ false, true }) do
+      local f, ten = workspaceSetup()
+      f.fullscreen, f.owners = true, {}
+      f.windowWatcher.callback(nil, 'AXWindowResized')
+      local record = ten.host.handles[9]
+      local frames = f.frames
+      local minimized = f.window.isMinimized
+      f.window.isMinimized = function()
+        f.window.isMinimized = minimized
+        f.fullscreen, f.owners = true, {}
+        f.windowWatcher.callback(nil, 'AXWindowResized') -- after readiness has read fullscreen=false
+        return false
+      end
+      f.fullscreen, f.owners, f.actual = false, { 'space' }, { x = 7, y = 0, w = 1, h = 1 }
+      if viaResize then f.windowWatcher.callback(nil, 'AXWindowResized')
+      else
+        -- Establish the unresolved exit so the subsequent direct acquisition starts from false.
+        f.owners = {}; f.windowWatcher.callback(nil, 'AXWindowResized'); f.owners = { 'space' }
+        ten.host:_ready(f.window, 'targetedReadiness', ten.host.windowCallback)
+      end
+      assert(record.knownFullscreen and record.needsRegularOwner, 'stale readiness overwrote the newer transition')
+      assert(ten.core:state().manager.windows[9].lifecycle.nativeFullscreen and f.frames == frames)
+      f.fullscreen, f.owners = false, { 'space' }
+      f.windowWatcher.callback(nil, 'AXWindowResized')
+      assert(not ten.core:state().manager.windows[9].lifecycle.nativeFullscreen and f.frames == frames + 1)
+      ten:stop()
+    end
   end,
   ["FS-003 FS-005 SPACE-006 FOCUS-005 WIN-005: independently confirmed fullscreen survives source removal then promotes or dies"] = function()
     for _, outcome in ipairs({ 'exit', 'destroy' }) do

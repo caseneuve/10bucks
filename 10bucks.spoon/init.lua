@@ -339,6 +339,9 @@ function Tenbucks:_deliverEvent(event, handle)
     self:_publishBar(); return true
   end
   self.actualPresentation = Bar.reduceActual(self.actualPresentation, event)
+  -- Resize can confirm the native property before it confirms a regular owner.
+  -- Only regular WindowReady below restores or relocates the saved slot.
+  if event.type == "WindowExitedNativeFullscreen" then self:_publishBar(); return true end
   if event.type == "ActualFocusChanged" and event.id == nil then self:_publishBar(); return true end
   if event.type == "PresentationEnded" then self:_publishBar(); return true end
   -- A title-only presentation observer has no managed window resource. It can
@@ -439,10 +442,10 @@ function Tenbucks:_deliverEvent(event, handle)
     if not readyRouteAllowed() then return false end
     local owner, window = self:_coreForManagedWindow(event.id, event.resource)
     self.focusHistory:registerUnplaced(event)
-    if owner then
-      if not window.lifecycle.nativeFullscreen then self:_submitCore(owner, { type = "WindowEnteredNativeFullscreen", id = event.id }) end
-    end
+    local entered = { type = "WindowEnteredNativeFullscreen", id = event.id, resource = event.resource }
+    if owner and not window.lifecycle.nativeFullscreen then self:_submitCore(owner, entered) end
     rememberReady()
+    self.actualPresentation = Bar.reduceActual(self.actualPresentation, entered)
     self:_cacheReady(event)
     self:_publishBar(); return true
   end
@@ -450,20 +453,22 @@ function Tenbucks:_deliverEvent(event, handle)
   if event.type == "WindowReady" and readyAction == "manage" then
     if not readyRouteAllowed() or not self:_coreForSpace(event.spaceId) then return false end
     self:_withEffectBatch(function()
-      local prior, _, target = self:_coreForManagedWindow(event.id, event.resource)
+      local prior, saved, target = self:_coreForManagedWindow(event.id, event.resource)
+      local unplaced = self.focusHistory:unplacedTarget(event.id)
       local destination = self:_coreForSpace(event.spaceId)
       if prior and target.spaceId ~= event.spaceId then
         self:_submitCore(prior, { type = "WindowRelocated", id = event.id })
         self.focusHistory:relocate({ windowId = event.id, spaceId = event.spaceId })
         self.focusHistory:promote({ windowId = event.id, spaceId = event.spaceId })
-      elseif self.focusHistory:unplacedTarget(event.id) then
+      elseif unplaced then
         self.focusHistory:promote({ windowId = event.id, spaceId = event.spaceId })
       end
       if not destination then return end
       self:_submitCore(destination, event)
-      local window = destination:state().manager.windows[event.id]
-      if window and window.lifecycle.nativeFullscreen and event.metadata and event.metadata.nativeFullscreen == false then
-        self:_submitCore(destination, { type = "WindowExitedNativeFullscreen", id = event.id })
+      if event.metadata and event.metadata.nativeFullscreen == false and (unplaced or (saved and saved.lifecycle.nativeFullscreen)) then
+        local exited = { type = "WindowExitedNativeFullscreen", id = event.id, resource = event.resource }
+        if prior == destination and saved.lifecycle.nativeFullscreen then self:_submitCore(destination, exited) end
+        self.actualPresentation = Bar.reduceActual(self.actualPresentation, exited)
       end
       rememberReady()
       self:_cacheReady(event)
