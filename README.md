@@ -30,15 +30,18 @@
 
 The supported setup is macOS 26.x on Apple Silicon with the built-in display, SIP enabled, and Hammerspoon 1.1.1 installed in `/Applications` with Accessibility access. Set the menu bar to auto-hide **Always** and disable automatic rearrangement of Spaces; see [macOS settings](docs/macos-settings.md).
 
-1. From the repo root, run `./10bucks.spoon/native/build.sh` with the Xcode Command Line Tools installed. This builds the two native modules inside the Spoon.
-2. With any previous manager stopped and backed up, copy the **whole** `10bucks.spoon` directory (including `native/build`) into `~/.hammerspoon/Spoons/`.
-3. Copy [config.example.lua](10bucks.spoon/config.example.lua) to `~/.config/10bucks/config.lua` (or `$XDG_CONFIG_HOME/10bucks/config.lua`). Set `builtInDisplayUUID` to your built-in display's UUID. With only that display connected, run `hs.screen.mainScreen():getUUID()` in the Hammerspoon console to read it. You can remap or disable hotkeys, set `columnGap`, and add ordered rules to manage, exclude, or fullscreen newly created windows.
-4. Add this to `~/.hammerspoon/init.lua`, then reload Hammerspoon when you're ready for it to manage your windows:
+1. For first-time setup, disconnect external displays, open the Hammerspoon Console, and run `hs.screen.mainScreen():getUUID()`. Save the returned UUID for your config.
+2. **Quit Hammerspoon completely** before installing or updating. Closing the Console or reloading the config does not unload the native modules.
+3. With the Xcode Command Line Tools installed, run `./scripts/install-local.sh` (or `just install`) from the repo root. It builds the release archive and replaces `~/.hammerspoon/Spoons/10bucks.spoon` only after successful extraction. It refuses symlinks at `.hammerspoon`, `Spoons`, or `10bucks.spoon`, leaves your config and other Spoons alone, and does not launch Hammerspoon.
+4. For first-time setup, copy [config.example.lua](10bucks.spoon/config.example.lua) to `~/.config/10bucks/config.lua` (or `$XDG_CONFIG_HOME/10bucks/config.lua` if set in Hammerspoon's environment). Set `builtInDisplayUUID` to the UUID from step 1. You can remap or disable hotkeys, set `columnGap`, and add ordered rules to manage, exclude, or fullscreen newly created windows.
+5. For first-time setup, add this to `~/.hammerspoon/init.lua`:
 
    ```lua
    hs.loadSpoon("10bucks")
    spoon["10bucks"]:configureFile():start()
    ```
+
+6. Open Hammerspoon when you're ready for 10bucks to manage your windows. For later updates, quit Hammerspoon, run `just install`, and reopen it after the install succeeds.
 
 ## Development
 
