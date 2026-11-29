@@ -56,6 +56,19 @@ local function fake()
   f.hs.spaces.allSpaces = function() return { d = { 9 } } end
   return f, app, element
 end
+local function effectFixture(f)
+  local registry = Registry.new()
+  local host = Host.new(f.hs, { displayId = "d", regularSpaceId = 9 }, nil, registry):start()
+  f.fullscreen = false
+  host.windowCallback = function() error("effect must not remove membership") end
+  assert(host:subscribeWindow(f.window, host.windowCallback))
+  local record = host.handles[9]
+  record.element.isValid = function() return true end
+  assert(registry:remember(9, 9, record.handle, record.pid, record.lease, record.appLease))
+  host:enableManaged(9, record.lease)
+  return host, record, registry
+end
+
 local function readinessFixture()
   local f, app, element = fake()
   f.members, f.owners = {}, {}
@@ -1059,47 +1072,50 @@ return {
     local f, _, element = fake()
     local timeout
     element.setTimeout = function(self, seconds) timeout = seconds; return self end
-    local host = Host.new(f.hs, { displayId = "d", regularSpaceId = 9 }):start()
-    local record = host:_remember(f.window)
+    local host, record = effectFixture(f)
     assert(timeout and timeout > 0 and timeout < 0.05)
-    host.managedObservers[9] = true
-    host.windowCallback = function() error("timeout must not remove membership") end
-    local adapter = { handleForId = function() return f.window end }
-    local batch = { { kind = "frame", windowId = 9, lease = record.lease, frame = { x = 8, y = 8, w = 20, h = 20 } } }
+    local batch = { { kind = "frame", windowId = 9, spaceId = 9, lease = record.lease,
+      frame = { x = 8, y = 8, w = 20, h = 20 } } }
     element.isValid = function() return nil, "cannot complete" end
-    host:execute(adapter, batch)
+    host:execute(batch)
     assert(not f.frameReads and not f.writes and host.handles[9] == record)
     element.isValid = function() return true end
-    host:execute(adapter, batch)
+    host:execute(batch)
     assert(f.frameReads == 1 and f.writes == 1)
+    host:stop()
   end,
   ["PERF-003 WIN-007: synchronization reads actual frames and corrects drift without redundant writes"] = function()
-    local f = fake(); local host = Host.new(f.hs, { displayId = "d", regularSpaceId = 9 }):start()
-    local adapter = { handleForId = function() return f.window end }
-    local intent = { kind = "frame", windowId = 9, frame = { x = 0, y = 0, w = 10, h = 10 } }
-    host:execute(adapter, { intent }); assert(f.frameReads == 1 and not f.writes)
+    local f = fake(); local host, record = effectFixture(f)
+    local intent = { kind = "frame", windowId = 9, spaceId = 9, lease = record.lease, frame = { x = 0, y = 0, w = 10, h = 10 } }
+    host:execute({ intent }); assert(f.frameReads == 1 and not f.writes)
     f.actual = { x = 3, y = 0, w = 10, h = 10 }
-    host:execute(adapter, { intent }); assert(f.frameReads == 2 and f.writes == 1)
-    host:execute(adapter, { intent }); assert(f.frameReads == 3 and f.writes == 1)
+    host:execute({ intent }); assert(f.frameReads == 2 and f.writes == 1)
+    host:execute({ intent }); assert(f.frameReads == 3 and f.writes == 1)
     host:stop()
   end,
   ["FOCUS-004 COL-005: failed focus does not discard the surviving column's geometry"] = function()
-    local f = fake(); local host = Host.new(f.hs, { displayId = "d", regularSpaceId = 9 }):start()
-    local adapter = { handleForId = function() return f.window end }
-    f.window.focus = function() return false end
-    local ok = host:execute(adapter, { { kind = "focus", windowId = 9 },
-      { kind = "frame", windowId = 9, frame = { x = 0, y = 0, w = 100, h = 10 } } })
-    assert(ok == false and f.actual.w == 100)
+    local f = fake(); local host, record = effectFixture(f)
+    f.window.focus = function() f.focusRequests = f.focusRequests + 1; return false end
+    local ok = host:execute({ { kind = "focus", windowId = 9, spaceId = 9, lease = record.lease },
+      { kind = "frame", windowId = 9, spaceId = 9, lease = record.lease, frame = { x = 0, y = 0, w = 100, h = 10 } } })
+    assert(ok == false and f.focusRequests == 1 and f.actual.w == 100)
     host:stop()
   end,
-  ["LIFE-001: effect execution resolves the matching current window lease"] = function()
-    local f = fake(); local registry = Registry.new(); local host = Host.new(f.hs, { displayId = "d", regularSpaceId = 9 }, nil, registry):start()
-    registry:remember(9, 9, f.window, 7, 30, 40)
-    local adapter = { handleForId = function() error("unscoped adapter lookup must not run") end }
-    host:execute(adapter, { { kind = "frame", windowId = 9, spaceId = 9, lease = 31, frame = { x = 1, y = 0, w = 10, h = 10 } } })
-    assert(not f.writes)
-    host:execute(adapter, { { kind = "frame", windowId = 9, spaceId = 9, lease = 30, frame = { x = 1, y = 0, w = 10, h = 10 } } })
+  ["LIFE-001: effect execution requires a registry match by Space and any supplied lease"] = function()
+    local f = fake(); local host, record, registry = effectFixture(f)
+    local function apply(spaceId, lease, x)
+      host:execute({ { kind = "frame", windowId = 9, spaceId = spaceId, lease = lease,
+        frame = { x = x, y = 0, w = 10, h = 10 } } })
+    end
+    apply(9, record.lease + 1, 1)
+    apply(11, record.lease, 1)
+    apply(nil, record.lease, 1)
+    assert(not f.frameReads and not f.writes)
+    apply(9, record.lease, 1)
     assert(f.writes == 1)
+    assert(registry:forget(9, record.handle, record.lease))
+    apply(9, record.lease, 2)
+    assert(f.frameReads == 1 and f.writes == 1)
     host:stop()
   end,
   ["POC-009 host focus confirms only a matching targeted read without an AX callback"] = function()

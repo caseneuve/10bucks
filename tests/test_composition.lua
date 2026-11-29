@@ -1473,7 +1473,7 @@ return {
     ten.handleRegistry:remember(10, "space", { frame = function() return f.actual end, setFrame = function() end }, 8, 100, ten.host.appResources[8].lease)
     focus(ten, 10)
     local requested = {}
-    ten.host.execute = function(_, _, intents)
+    ten.host.execute = function(_, intents)
       for _, intent in ipairs(intents) do if intent.kind == "focus" then requested[#requested + 1] = intent.windowId end end
     end
     ten:_withEffectBatch(function()

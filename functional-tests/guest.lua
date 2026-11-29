@@ -1196,7 +1196,7 @@ bootstrap=function()
         wrap(Windows,'_emit',function(_,event) record('windows.normalized',event) end)
         wrap(s.candidate,'_submitCore',function(_,core,event) record('core.before',event,core) end,
             function(_,core,event) record('core.after',event,core) end)
-        wrap(Host,'execute',function(_,_,intents)
+        wrap(Host,'execute',function(_,intents)
             record('effects.batch.begin',{kind='batch'})
             for _,intent in ipairs(intents) do
                 record('effects.intent',{kind=intent.kind,id=intent.windowId,resource=intent.lease})
@@ -1362,11 +1362,11 @@ bootstrap=function()
             s.ruleEffects[key]=row; row[kind]=row[kind]+1
         end
         host.focus=function(h,w,...) effect(w:id(),'focus'); return s.effectMethods.focus(h,w,...) end
-        host.execute=function(h,adapter,intents,current,...)
+        host.execute=function(h,intents,current,...)
             for _,intent in ipairs(intents) do
                 if intent.kind=='frame' and (not current or current(intent)) then effect(intent.windowId,'frame') end
             end
-            return s.effectMethods.execute(h,adapter,intents,current,...)
+            return s.effectMethods.execute(h,intents,current,...)
         end
         s.effectWrappers={focus=host.focus,execute=host.execute,_trackValidity=host._trackValidity,
             _checkWindowValidity=host._checkWindowValidity,_record=host._record}

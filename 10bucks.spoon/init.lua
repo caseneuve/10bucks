@@ -165,7 +165,7 @@ function Tenbucks:_flushCoreIntents(entries)
         end
         return intent.kind ~= "frame" or entry.core:frameIsCurrent(intent)
       end
-      local executed = self.host:execute(self.windows, self:_scopedIntents(entry.intents, entry.core), function(intent)
+      local executed = self.host:execute(self:_scopedIntents(entry.intents, entry.core), function(intent)
         if not current(intent) then return false end
         if intent.kind == "focus" then attemptedFocus = intent end
         return true

@@ -127,8 +127,8 @@ function M.start(o)
   return r
  end end)
  local executing
- wrap(c.host,'execute',function(old)return function(h,adapter,intents,current,...)
-  if not s.admission or not s.admission.terminal then return old(h,adapter,intents,current,...) end
+ wrap(c.host,'execute',function(old)return function(h,intents,current,...)
+  if not s.admission or not s.admission.terminal then return old(h,intents,current,...) end
   local prior=executing;executing={}
   for _,intent in ipairs(intents) do
    if intent.kind=='frame' then
@@ -140,7 +140,7 @@ function M.start(o)
     else executing.key=key;executing.record=rec end
    end
   end
-  local r=table.pack(pcall(old,h,adapter,intents,current,...));executing=prior
+  local r=table.pack(pcall(old,h,intents,current,...));executing=prior
   if not r[1] then error(r[2],0) end;return table.unpack(r,2,r.n)
  end end)
  wrap(c.host,'_record',function(old)return function(h,kind,...)

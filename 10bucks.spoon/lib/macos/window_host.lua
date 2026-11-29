@@ -1366,7 +1366,7 @@ function Host:focus(window, lease, spaceId, fullscreen, fullscreenOwner, restore
   return self:observeFocus(requestedId, nil, restoredAuthority and record or nil)
 end
 
-function Host:execute(adapter, intents, current)
+function Host:execute(intents, current)
   local focusFailed = false
   for _, intent in ipairs(intents) do
     if not current or current(intent) then
@@ -1379,11 +1379,8 @@ function Host:execute(adapter, intents, current)
       responsive = self:_checkWindowValidity(intent.windowId, record) == true
     end
     if responsive and (not current or current(intent)) then
-    -- Composition effects are scoped to the committed target descriptor; an
-    -- adapter ID cache alone cannot prove the current resource owns this Space.
-    local target = { windowId = intent.windowId, spaceId = intent.spaceId, lease = intent.lease }
-    local window = self.handleRegistry and self.handleRegistry:resolve(target)
-    if not window and not self.handleRegistry then window = adapter:handleForId(intent.windowId) end
+    -- Composition intents carry the committed target descriptor.
+    local window = self.handleRegistry:resolve(intent)
     if window and intent.kind == "frame" and not (record and record.tabOwnerless) then
       -- Core emits frames only at real synchronization boundaries. Readback
       -- there is necessary to detect manual drift, even if our last write matches.
