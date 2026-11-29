@@ -405,12 +405,16 @@ function Columns.reduce(state, event, context)
   if event.type == "FocusNext" or event.type == "FocusPrevious" then
     if #state.stacks == 0 then return state end
     local stack = state.stacks[state.activeStack]
-    local selectedIndex
-    for index, memberId in ipairs(stack.members) do if memberId == stack.selectedId then selectedIndex = index; break end end
+    local fromMemberId = event.fromMemberId or stack.selectedId
+    local startIndex
+    for index, memberId in ipairs(stack.members) do
+      if memberId == fromMemberId then startIndex = index; break end
+      if memberId == stack.selectedId then startIndex = index end
+    end
     local delta = event.type == "FocusNext" and 1 or -1
     local target
     for offset = 1, #stack.members do
-      local index = ((selectedIndex - 1 + delta * offset) % #stack.members) + 1
+      local index = ((startIndex - 1 + delta * offset) % #stack.members) + 1
       if isAvailable(context.availableMembers, stack.members[index]) then target = stack.members[index]; break end
     end
     if not target or target == stack.selectedId then return state end

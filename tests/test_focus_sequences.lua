@@ -44,7 +44,86 @@ local function harness()
   return value
 end
 
+-- A | B,C,D, with A actually focused and B retained on the right.
+local function focusFixture(h)
+  h:send(ready("A")):send(ready("B")):send({ type = "CycleLayout" })
+   :send(ready("C")):send(ready("D"))
+   :send({ type = "ActualFocusChanged", id = "B" }):send({ type = "ActualFocusChanged", id = "A" })
+  equal(table.concat(h:columns().stacks[2].members, ","), "B,C,D")
+end
+
 local cases = {
+  {
+    name = "COL-007 CMD-005 FOCUS-006: rapid l,j advances from visible C, not retained B",
+    run = function(h)
+      focusFixture(h)
+      h:send({ type = "FocusRightGroup", visibleWindowId = "C" })
+      equal(h:focusIntent().windowId, "C")
+      equal(h:columns().stacks[2].selectedId, "B")
+      local generation = h:desired().generation
+      h:send({ type = "FocusNext" })
+      equal(h:focusIntent().windowId, "D")
+      assert(h:desired().pending and h:desired().targetId == "D")
+      equal(h:desired().generation, generation + 1)
+      h:send({ type = "ActualFocusChanged", id = "C" })
+      assert(h:desired().pending and h:desired().targetId == "D")
+      equal(h:columns().stacks[2].selectedId, "D")
+      h:send({ type = "ActualFocusChanged", id = "D" })
+      assert(not h:desired().pending)
+    end,
+  },
+  {
+    name = "COL-007 CMD-005 STATE-008: rapid k uses pending C only while eligible in the active column",
+    run = function()
+      for _, case in ipairs({ { expected = "B" }, { minimize = "C", expected = "D" },
+          { minimize = "A", visible = "D", active = 1, expected = "B" } }) do
+        local h = harness()
+        focusFixture(h)
+        local visible = case.visible or "C"
+        h:send({ type = "FocusRightGroup", visibleWindowId = visible })
+        if case.minimize then h:send({ type = "WindowMinimized", id = case.minimize }) end
+        equal(h:columns().activeStack, case.active or 2)
+        assert(h:desired().pending and h:desired().targetId == visible)
+        h:send({ type = "FocusPrevious" })
+        equal(h:focusIntent().windowId, case.expected)
+      end
+    end,
+  },
+  {
+    name = "STATE-006 WIN-007 COL-007: Reflow projects committed columns without selecting the pending target",
+    run = function(h)
+      focusFixture(h)
+      h:send({ type = "FocusRightGroup", visibleWindowId = "C" })
+      local version, generation = h.core:version(), h:desired().generation
+      h.core:setWorkArea({ x = 0, y = 0, w = 1200, h = 600 })
+      h:send({ type = "Reflow" })
+      equal(h:columns().stacks[2].selectedId, "B")
+      equal(h.core:version(), version)
+      assert(h:desired().pending and h:desired().targetId == "C")
+      equal(h:desired().generation, generation)
+      local projected = {}
+      for _, intent in ipairs(h.observed[#h.observed]) do
+        equal(intent.kind, "frame")
+        projected[intent.windowId] = intent.frame.w
+      end
+      for _, id in ipairs({ "A", "B", "C", "D" }) do equal(projected[id], 600) end
+      h:send({ type = "ActualFocusChanged", id = "C" })
+      equal(h:columns().stacks[2].selectedId, "C")
+      assert(not h:desired().pending)
+    end,
+  },
+  {
+    name = "LAY-003: explicit Synchronize and layout activation still align selection to desired focus",
+    run = function()
+      for _, command in ipairs({ { type = "Synchronize" }, { type = "ActivateLayout", layoutId = "columns" } }) do
+        local h = harness()
+        focusFixture(h)
+        h:send({ type = "FocusRightGroup", visibleWindowId = "C" }):send(command)
+        equal(h:columns().stacks[2].selectedId, "C")
+        assert(h:desired().pending and not h:focusIntent())
+      end
+    end,
+  },
   {
     name = "FOCUS-004 WIN-002: close reveals prior focused source survivor without reordering navigation",
     run = function(h)

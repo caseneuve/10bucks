@@ -175,12 +175,14 @@ end
 
 local function reduceComposite(current, transaction, displayId, spaceId, dependencies)
   if type(transaction) ~= "table" or type(transaction.type) ~= "string" then error("core input must be a normalized event or command", 2) end
+  local isCommand = transaction.type == "Command"
+  -- Handled commands still project frames, even when state is unchanged.
+  if isCommand and transaction.name == "Reflow" then return current, { handled = true } end
   local before, manager = current.manager, current.manager
   -- Composition supplies this primitive authority fact for lifecycle routing to
   -- inactive retained scopes. State/layout still reduce there, but admission or
   -- recovery must not strand a pending native focus request.
   local focusAuthority = transaction.focusAuthority ~= false
-  local isCommand = transaction.type == "Command"
   if not isCommand then manager = Model.reduce(manager, transaction) end
   local coordinator = current.coordinators[spaceId]
   local prior = context(before, displayId, spaceId)
@@ -265,6 +267,12 @@ local function reduceComposite(current, transaction, displayId, spaceId, depende
       local event = { type = transaction.name }
       for key, value in pairs(transaction) do if key ~= "type" and key ~= "name" then event[key] = value end end
       if event.type == "MoveFocusedToOther" then event.memberId = layout.slotByWindow[event.memberId] end
+      if event.type == "FocusNext" or event.type == "FocusPrevious" then
+        -- Cross-column travel can leave the pending target separate from the retained top.
+        local desired = manager.focus.desiredBySpace[spaceId]
+        event.fromMemberId = desired.pending and selectable(layout, desired.targetId)
+          and layout.slotByWindow[desired.targetId] or nil
+      end
       coordinator, outcome = Coordinator.reduce(coordinator, event, newIds, layout, dependencies)
     end
     commandChanged = coordinator ~= beforeCommand
@@ -413,7 +421,7 @@ function Core:submit(input)
       FocusLeftGroup = true, FocusRightGroup = true, FocusTarget = true, MoveFocusedToOther = true, SwapGroups = true,
       ResizeRatio = true, ResizeRatioDelta = true, ResetRatio = true, Synchronize = true, Reflow = true })[input.type] then
     translated = copy(input)
-    translated.name = translated.type == "Reflow" and "Synchronize" or translated.type
+    translated.name = translated.type
     translated.type = "Command"
   end
   local ok, err, outcome = self.runtime:submit(translated)

@@ -966,7 +966,7 @@ function Tenbucks:_applyContext(context)
   -- application enumeration on ordinary activation. Unknown readiness defers.
   self.windows:discover()
   self.host:observeFocus()
-  self.core:submit({ type = "Reflow" })
+  self.core:submit({ type = "Synchronize" })
   self:_publishBar()
   local pending = self.focusHistory:pending()
   if pending and pending.spaceId == context.regularSpaceId and self:_targetIsManaged(pending) then
