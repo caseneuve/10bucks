@@ -96,7 +96,7 @@ function Runtime:_process(event)
   -- A reducer cannot corrupt the committed state while it is constructing a
   -- candidate. Equivalent output is a no-op and retains the committed pointer.
   local previousState = copy(self.committedState)
-  local candidate = self.reduce(copy(self.committedState), event)
+  local candidate, outcome = self.reduce(copy(self.committedState), event)
   validate(self, candidate)
 
   if not equivalent(candidate, self.committedState) then
@@ -106,12 +106,13 @@ function Runtime:_process(event)
 
   -- No-op events intentionally still derive intents. They can request a
   -- post-commit synchronization from the current, unchanged committed state.
-  local intents = self.deriveIntents(copy(self.committedState), event, self.committedVersion, previousState)
+  local intents = self.deriveIntents(copy(self.committedState), event, self.committedVersion, previousState, outcome)
   if intents == nil then intents = {} end
   if type(intents) ~= "table" or not plain(intents) then
     error("intents must contain plain, acyclic Lua data", 2)
   end
   self.observeIntents(copy(intents), self.committedVersion)
+  return outcome
 end
 
 function Runtime:submit(event)
@@ -120,15 +121,20 @@ function Runtime:submit(event)
 
   self.draining = true
   local accepted, failure = true, nil
+  local first, outcome = true, nil
   while #self.queue > 0 do
     local nextEvent = table.remove(self.queue, 1)
-    local ok, err = pcall(self._process, self, nextEvent)
-    if not ok and accepted then
-      accepted, failure = false, err
+    local ok, result = pcall(self._process, self, nextEvent)
+    if not ok and accepted then accepted, failure = false, result end
+    -- Nested submits acknowledge enqueueing; their results do not replace
+    -- the outcome of the event whose submit started this drain.
+    if first then
+      if ok then outcome = result end
+      first = false
     end
   end
   self.draining = false
-  return accepted, failure
+  return accepted, failure, outcome
 end
 
 return Runtime

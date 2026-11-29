@@ -431,10 +431,10 @@ function Columns.reduce(state, event, context)
   end
 
   if event.type == "MoveFocusedToOther" then
-    if #state.stacks ~= 2 then return state end
+    if #state.stacks ~= 2 then return state, "requires-two-columns" end
     -- COL-006/FOCUS-002: composition supplies the actual authorized member.
     local sourceIndex = event.memberId and stackIndexForMember(state, event.memberId)
-    if not sourceIndex then return state end
+    if not sourceIndex then return state, "unknown-member" end
     local destinationIndex = sourceIndex == 1 and 2 or 1
     local source = state.stacks[sourceIndex]
     if #source.members == 1 then
@@ -447,7 +447,7 @@ function Columns.reduce(state, event, context)
           break
         end
       end
-      if not replacementIndex then return state end
+      if not replacementIndex then return state, "no-eligible-replacement" end
       local stacks = copyStacks(state.stacks)
       local replacementId = table.remove(stacks[destinationIndex].members, replacementIndex)
       stacks[sourceIndex] = { members = { replacementId }, selectedId = replacementId }

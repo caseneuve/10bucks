@@ -248,14 +248,15 @@ local function reduceComposite(current, transaction, displayId, spaceId, depende
     coordinator = Coordinator.reduce(coordinator, { type = "RecoverSource", sourceGroup = recoveryGroup }, newIds,
       layout, dependencies)
   end
-  local commandChanged, commandAccepted = false, false
+  local outcome, commandChanged
   if isCommand then
     local beforeCommand = coordinator
     if transaction.name == "FocusTarget" then
       local window = manager.windows[transaction.windowId]
-      commandAccepted = window ~= nil and window.placementSpaceId == spaceId
-        and (selectable(layout, transaction.windowId) == true or fullscreenFocusable(window))
-      if commandAccepted and selectable(layout, transaction.windowId) then
+      local accepted = window ~= nil and window.placementSpaceId == spaceId
+        and (selectable(layout, transaction.windowId) or fullscreenFocusable(window))
+      outcome = accepted and { handled = true } or { handled = false, reason = "unknown-or-unavailable-target" }
+      if accepted and selectable(layout, transaction.windowId) then
         coordinator = Coordinator.reduce(coordinator,
           { type = "ManagedFocusObserved", memberId = layout.slotByWindow[transaction.windowId] }, newIds,
           layout, dependencies)
@@ -264,12 +265,11 @@ local function reduceComposite(current, transaction, displayId, spaceId, depende
       local event = { type = transaction.name }
       for key, value in pairs(transaction) do if key ~= "type" and key ~= "name" then event[key] = value end end
       if event.type == "MoveFocusedToOther" then event.memberId = layout.slotByWindow[event.memberId] end
-      local capability
-      coordinator, capability = Coordinator.reduce(coordinator, event, newIds, layout, dependencies)
-      commandAccepted = capability.handled == true
+      coordinator, outcome = Coordinator.reduce(coordinator, event, newIds, layout, dependencies)
     end
     commandChanged = coordinator ~= beforeCommand
   end
+  local commandAccepted = outcome and outcome.handled
   local target = transaction.name == "FocusTarget" and transaction.windowId or layout.windowBySlot[selectedId(coordinator, layout.availableMembers)]
   local admitted = transaction.type == "WindowReady" and #newIds > #oldIds
   local bootstrapAdmission = admitted and transaction.type == "WindowReady"
@@ -299,7 +299,7 @@ local function reduceComposite(current, transaction, displayId, spaceId, depende
   -- run a blanket synchronization for title callbacks: one commonly
   -- arrives between admission and native focus completion and would overwrite
   -- the newer desired selection with stale actual focus.
-  return { manager = manager, coordinators = { [spaceId] = coordinator } }
+  return { manager = manager, coordinators = { [spaceId] = coordinator } }, outcome
 end
 
 function Core.new(options)
@@ -315,33 +315,17 @@ function Core.new(options)
     layout.members, layout, options.layoutDependencies)
 
   local core = setmetatable({ displayId = options.displayId, spaceId = options.regularSpaceId,
-    workArea = copy(options.workArea), dependencies = options.layoutDependencies, lastResult = { accepted = true }, observer = options.observeIntents or function() end }, Core)
+    workArea = copy(options.workArea), dependencies = options.layoutDependencies, observer = options.observeIntents or function() end }, Core)
   core.runtime = Runtime.new({
     initialState = initial,
     reduce = function(state, input) return reduceComposite(state, input, core.displayId, core.spaceId, core.dependencies) end,
     validate = function(state) return validateComposite(state, core.displayId, core.spaceId, core.dependencies) end,
-    deriveIntents = function(committed, input, _, previous)
+    deriveIntents = function(committed, input, _, previous, outcome)
+      if outcome and not outcome.handled then return {} end
       local coordinator = committed.coordinators[core.spaceId]
       local intents = {}
       local layout = context(committed.manager, core.displayId, core.spaceId)
       local prior = context(previous.manager, core.displayId, core.spaceId)
-      local commandAccepted = false
-      if input.type == "Command" then
-        local event = { type = input.name }
-        for key, value in pairs(input) do if key ~= "type" and key ~= "name" then event[key] = value end end
-        if event.type == "MoveFocusedToOther" then event.memberId = layout.slotByWindow[event.memberId] end
-        local capability
-        if input.name == "FocusTarget" then
-          local window = committed.manager.windows[input.windowId]
-          capability = { handled = window ~= nil and window.placementSpaceId == core.spaceId
-              and (selectable(layout, input.windowId) or fullscreenFocusable(window)),
-            reason = "unknown-or-unavailable-target" }
-        else
-          _, capability = Coordinator.reduce(coordinator, event, layout.members, layout, core.dependencies)
-        end
-        commandAccepted = capability.handled == true
-        if not capability.handled then intents[#intents + 1] = { kind = "result", accepted = false, reason = capability.reason } end
-      end
       local desired = committed.manager.focus.desiredBySpace[core.spaceId]
       local actualId = committed.manager.focus.actualWindow.id
       -- Presentation and duplicate readiness do not synchronize geometry. Real
@@ -352,7 +336,7 @@ function Core.new(options)
         local before = previous.manager.windows[id]
         if before and not sameData(window.lifecycle, before.lifecycle) then lifecycleChanged = true; break end
       end
-      local synchronize = commandAccepted or lifecycleChanged
+      local synchronize = (outcome and outcome.handled) or lifecycleChanged
         or not sameData(coordinator, previous.coordinators[core.spaceId])
         or not sameData(layout.members, prior.members)
         or not sameData(layout.windowBySlot, prior.windowBySlot)
@@ -432,14 +416,14 @@ function Core:submit(input)
     translated.name = translated.type == "Reflow" and "Synchronize" or translated.type
     translated.type = "Command"
   end
-  local ok, err = self.runtime:submit(translated)
-  self.lastResult = ok and { accepted = true } or { accepted = false, reason = err }
+  local ok, err, outcome = self.runtime:submit(translated)
   -- Execute observers after the reducer queue drains. Native callbacks can now
   -- submit/commit newer events before the old intent list resumes.
   if not self.runtime.draining then
     local pending = self.pendingIntents or {}; self.pendingIntents = {}
     for _, entry in ipairs(pending) do self.observer(entry.intents, entry.version) end
   end
+  if ok and outcome and not outcome.handled then return false, outcome.reason end
   return ok, err
 end
 

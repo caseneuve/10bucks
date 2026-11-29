@@ -206,6 +206,27 @@ return {
       for _, intent in ipairs(observed) do assert(intent.kind ~= "focus") end
     end
   end,
+  ["COL-006 FOCUS-006: an impossible move preserves committed state and requests no frames or focus"] = function()
+    for _, scenario in ipairs({ "two-members", "pending-focus", "one-column" }) do
+      local observed
+      local core = new(function(intents) observed = intents end)
+      assert(core:submit(bootstrapReady("A")))
+      if scenario ~= "one-column" then assert(core:submit(bootstrapReady("B"))) end
+      assert(core:submit({ type = "ActualFocusChanged", id = "A" }))
+      assert(core:submit({ type = "CycleLayout" }))
+      if scenario == "pending-focus" then assert(core:submit({ type = "FocusRightGroup" })) end
+      local before = core:state().manager.focus.desiredBySpace["space-1"]
+      equal(before.pending, scenario == "pending-focus")
+      local version = core:version()
+      observed = nil
+      local accepted, reason = core:submit({ type = "MoveFocusedToOther", memberId = "A" })
+      equal(accepted, false); assert(reason and reason ~= "unsupported")
+      equal(core:version(), version)
+      local after = core:state().manager.focus.desiredBySpace["space-1"]
+      for _, key in ipairs({ "pending", "generation", "targetId", "sourceGroup" }) do equal(after[key], before[key]) end
+      equal(#observed, 0)
+    end
+  end,
   ["COL-006 STATE-002: move effects see complete C,A|B state and split geometry"] = function()
     local checking, observed, core
     core = new(function(intents)
@@ -350,7 +371,8 @@ return {
     local core = new(function() end)
     core:submit(bootstrapReady("one")); core:submit(bootstrapReady("two"))
     core:submit({ type = "ActualFocusChanged", id = "two" }); core:submit({ type = "FocusPrevious" })
-    assert(core:submit({ type = "FocusTarget", windowId = "unknown" }))
+    local accepted, reason = core:submit({ type = "FocusTarget", windowId = "unknown" })
+    equal(accepted, false); equal(reason, "unknown-or-unavailable-target")
     local desired = core:state().manager.focus.desiredBySpace["space-1"]
     assert(desired.pending and desired.targetId == "one")
   end,
@@ -409,7 +431,8 @@ return {
     assert(core:submit({ type = "ActualFocusChanged", id = "two" }))
     equal(#frames(observed), 0)
     assert(core:state().manager.focus.desiredBySpace["space-1"].pending)
-    assert(core:submit({ type = "MoveFocusedToOther" }))
+    local accepted, reason = core:submit({ type = "MoveFocusedToOther" })
+    equal(accepted, false); equal(reason, "unsupported")
     equal(#frames(observed), 0)
     assert(core:submit({ type = "WindowVisibilityObserved", id = "one", visible = false }))
     equal(#frames(observed), 0)
@@ -452,7 +475,6 @@ return {
     local focus
     for _, intent in ipairs(observed[#observed]) do
       if intent.kind == "focus" then focus = intent end
-      assert(intent.kind ~= "result" or intent.accepted ~= false)
       assert(intent.kind ~= "frame" or intent.windowId ~= "two")
     end
     assert(focus and focus.windowId == "two")
@@ -613,18 +635,16 @@ return {
     equal(state.manager.windows.one.title, "renamed")
   end,
 
-  ["CMD-003 CMD-005 LAY-004: rapid navigation reduces committed selection and capability rejection is a plain result"] = function()
+  ["CMD-003 CMD-005 LAY-004: rapid navigation reduces committed selection and unsupported commands return without intents"] = function()
     local observed = {}
     local core = new(function(intents) observed[#observed + 1] = intents end)
     core:submit(ready("one")); core:submit(ready("two")); core:submit(ready("three"))
     core:submit({ type = "ActualFocusChanged", id = "three" })
     core:submit({ type = "FocusNext" }); core:submit({ type = "FocusNext" })
     equal(core:state().coordinators["space-1"].layouts.stack.selectedId, "two")
-    core:submit({ type = "MoveFocusedToOther" })
-    local result
-    for _, intent in ipairs(observed[#observed]) do if intent.kind == "result" then result = intent end end
-    assert(result and result.accepted == false)
-    equal(result.reason, "unsupported")
+    local accepted, reason = core:submit({ type = "MoveFocusedToOther" })
+    equal(accepted, false); equal(reason, "unsupported")
+    equal(#observed[#observed], 0)
   end,
 
   ["STATE-003 STATE-006: input state and exposed projection/state snapshots are immutable boundaries"] = function()

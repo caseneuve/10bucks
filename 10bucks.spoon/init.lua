@@ -584,11 +584,11 @@ function Tenbucks:_stopManagedFocusTimer()
   if self.host then self.host:cancelRestore() end
 end
 
-function Tenbucks:_cancelManagedFocus()
+function Tenbucks:_cancelManagedFocus(keepCore)
   self:_stopManagedFocusTimer()
   self.focusHistory:cancel()
   for _, core in pairs(self.cores or {}) do
-    self:_submitCore(core, { type = "FocusRequestCancelled", spaceId = core.spaceId })
+    if core ~= keepCore then self:_submitCore(core, { type = "FocusRequestCancelled", spaceId = core.spaceId }) end
   end
 end
 
@@ -738,7 +738,7 @@ function Tenbucks:_chooseWindow(choice)
 end
 
 function Tenbucks:_submitCommand(command)
-  if command.type ~= "FocusManagedPrevious" then self:_clearPreviousHandoff() end
+  if command.type ~= "FocusManagedPrevious" and command.type ~= "MoveFocusedToOther" then self:_clearPreviousHandoff() end
   if command.type == "OpenWindowChooser" then
     if not self.started then return false, "not-started" end
     if not self.windowChooser then
@@ -778,7 +778,17 @@ function Tenbucks:_submitCommand(command)
     local owner, window
     if lease then owner, window = self:_coreForManagedWindow(actual.id, lease) end
     if owner ~= self.core or not window or not Model.isAvailable(window) then return false, "actual-focus-is-not-managed" end
-    command = { type = command.type, memberId = window.id }
+    return self:_withEffectBatch(function()
+      local accepted, reason = owner:submit({ type = command.type, memberId = window.id })
+      if accepted then
+        self:_clearPreviousHandoff()
+        local pending = self.focusHistory:pending()
+        -- Retire provisional authority before effects without cancelling the
+        -- move's newly committed local focus generation.
+        if pending and pending.provisionalPid then self:_cancelManagedFocus(owner) end
+      end
+      return accepted, reason
+    end)
   end
   return self:_withEffectBatch(function()
     local pending = self.focusHistory:pending()

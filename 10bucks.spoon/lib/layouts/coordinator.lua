@@ -256,7 +256,9 @@ function Coordinator.reduce(state, event, memberIds, context, dependencies)
 
   local layout = dependencies.registry[state.activeLayoutId]
   if not layout.supports(event.type) then return state, { handled = false, reason = "unsupported" } end
-  local nextLayout = layout.reduce(state.layouts[state.activeLayoutId], event, layoutContext(state.activeLayoutId, context, dependencies))
+  -- A layout may reject a supported command; unchanged state alone is a supported no-op.
+  local nextLayout, rejection = layout.reduce(state.layouts[state.activeLayoutId], event, layoutContext(state.activeLayoutId, context, dependencies))
+  if rejection then return complete(state, { handled = false, reason = rejection }, memberIds, context, dependencies) end
   if nextLayout == state.layouts[state.activeLayoutId] then
     return complete(state, { handled = true }, memberIds, context, dependencies)
   end

@@ -1001,6 +1001,10 @@ return {
     for _, delta in ipairs({ .05, -.05 }) do
       for _ = 1, 6 do ten:_submitCommand({ type = 'ResizeRatioDelta', delta = delta }) end
       assert(ten.core:state().coordinators.space.layouts.columns.ratio == (delta > 0 and .70 or .30))
+      local version, writes = ten.core:version(), f.frames
+      f.actual = { x = 7, y = 0, w = 1, h = 1 }
+      assert(ten:_submitCommand({ type = 'ResizeRatioDelta', delta = delta }))
+      assert(ten.core:version() == version and f.frames == writes + 1, 'a bounded no-op still corrects drift')
       ten:_submitCommand({ type = 'ResetRatio' })
     end
     ten:_submitCommand({ type = 'ResizeRatioDelta', delta = .05 })
@@ -1427,7 +1431,8 @@ return {
     local original = f.window.setFrame
     f.window.setFrame = function(window, frame, duration)
       original(window, frame, duration)
-      ten:_submitCommand({ type = "FocusTarget", windowId = 999 })
+      local accepted, reason = ten:_submitCommand({ type = "FocusTarget", windowId = 999 })
+      assert(not accepted and reason == "unknown-or-unavailable-target")
     end
     f.actual = { x = 7, y = 0, w = 1, h = 1 }
     ten:_submitCommand({ type = "FocusNext" })
@@ -1902,6 +1907,47 @@ return {
     f.life.callback(nil, _G.hs.application.watcher.hidden, f.window:application()); assert(ten.core:state().manager.windows[9])
     f.life.callback(nil, _G.hs.application.watcher.unhidden, f.window:application()); assert(ten.core:state().manager.windows[9])
     f.windowWatcher.callback(nil, "AXUIElementDestroyed"); assert(not ten.core:state().manager.windows[9] and not ten.host.handles[9])
+    ten:stop()
+  end,
+  ["COL-006 FOCUS-006: only an accepted move supersedes pending restore and Previous handoff"] = function()
+    local f = fakeHs(); f.focusedWindow = f.window
+    local ten = load(f):start()
+    assert(ten:_submitCommand({ type = "CycleLayout" }))
+    local element = hs.axuielement.windowElement
+    hs.axuielement.windowElement = function() return element(f.window) end
+    local function admit(id)
+      local peer = {}; for key, value in pairs(f.window) do peer[key] = value end
+      peer.id = function() return id end
+      peer.newWatcher = function() return { start = function() end, stop = function() end } end
+      peer.setFrame, peer.focus = function() end, function() end
+      f.appWatcher.callback(peer, "AXWindowCreated")
+    end
+    local function retainAuthority()
+      -- Seed the existing asynchronous request owners without exercising chooser/Space setup.
+      local restore = ten:_requestManagedFocus({ windowId = 99, spaceId = "space" }, 101, 8)
+      local handoff = ten.previousHandoff or { timer = hs.timer.doAfter(5, function() end) }
+      ten.previousHandoff = handoff
+      return restore, handoff
+    end
+    admit(10)
+    assert(ten.host:observeFocus())
+    local restore, handoff = retainAuthority()
+    local version, reads, writes, focuses = ten.core:version(), f.frameReads, f.frames, f.focuses
+    f.actual = { x = 7, y = 0, w = 1, h = 1 } -- a rejected move is not a drift-correction boundary
+    local accepted, reason = ten:_submitCommand({ type = "MoveFocusedToOther" })
+    assert(ten.managedFocusTimer == restore and not restore.stopped and ten.focusHistory:pending().provisionalPid == 8,
+      "rejected move retired the provisional restore")
+    assert(ten.previousHandoff == handoff and not handoff.timer.stopped, "rejected move retired the Previous handoff")
+    assert(not accepted and reason and reason ~= "actual-focus-is-not-managed" and ten.core:version() == version)
+    assert(f.frameReads == reads and f.frames == writes and f.focuses == focuses)
+
+    admit(11)
+    assert(ten.host:observeFocus())
+    restore, handoff = retainAuthority()
+    focuses = f.focuses
+    assert(ten:_submitCommand({ type = "MoveFocusedToOther" }))
+    assert(restore.stopped and handoff.timer.stopped and not ten.previousHandoff)
+    assert(f.focuses == focuses + 1 and not ten.focusHistory:pending())
     ten:stop()
   end,
   ["FOCUS-002 COL-006: unknown focus rejects managed move, never admits or scans, and inactive creation defers"] = function()

@@ -28,9 +28,10 @@ return {
     local runtime
     runtime = Runtime.new({
       initialState = state(0),
-      reduce = reducer,
+      reduce = function(current, event) return reducer(current, event), event.amount end,
       validate = validator,
-      deriveIntents = function(committed, event, version)
+      deriveIntents = function(committed, event, version, _, outcome)
+        equal(outcome, event.amount)
         return { { event = event.type, value = committed.value, version = version } }
       end,
       observeIntents = function(intents)
@@ -41,7 +42,9 @@ return {
       end,
     })
 
-    assert(runtime:submit({ type = "add", amount = 1 }))
+    local accepted, failure, outcome = runtime:submit({ type = "add", amount = 1 })
+    assert(accepted, failure)
+    equal(outcome, 1)
     equal(table.concat(seen, ","), "add:1,add:3")
     equal(runtime:state().value, 3)
     equal(runtime:version(), 2)
