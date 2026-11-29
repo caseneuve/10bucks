@@ -2,78 +2,44 @@
   <img src="assets/10bucks-logo.png" alt="10bucks logo" width="160">
 </p>
 
-# 10bucks — Canary A candidate
+# 10bucks
 
-10bucks is an opinionated, keyboard-first macOS tiling-window-manager rewrite built on [Hammerspoon](https://www.hammerspoon.org/). This checkout is the **Canary A candidate**, not a general release and not a replacement that may be switched on without approval.
+10bucks is a keyboard-first tiling window manager for macOS, built on [Hammerspoon](https://www.hammerspoon.org/). Each regular Desktop can use a stack or two columns. A status bar shows the current context, and a window chooser lets you focus a discovered window without first navigating to its Desktop.
 
-Canary A manages the confirmed original regular Space with the replacement direct-AX event path and stack projection. It is intentionally narrow: it is for scheduled, disposable-window acceptance after explicit human approval.
+`master` contains the current engine. The previous engine and its configuration guide are on [`legacy-master`](https://github.com/caseneuve/10bucks/tree/legacy-master). If you're switching from that version, keep a copy of your Spoon and config and start from the new example rather than reusing the old config unchanged. The rewrite is available from source; there is no packaged release of this engine yet.
 
-## Included in this candidate
+## Keyboard controls
 
-- Direct application/UI-element AX lifecycle observation for the active original regular Space.
-- Stack navigation and zero-duration reflow effects.
-- Twelve configurable Hyper bindings: `Space` (cycle), `h/l` (column focus), `j/k` (window focus), `'` (previous managed window), `o` (move window), `g` (swap columns), `[/]` (resize divider), `=` (reset divider), and `r` (reflow).
-- A required explicit built-in-display UUID preflight before startup.
+**Hyper** means Command + Option + Control + Shift. These are the defaults:
 
-## Explicitly absent
+| Hyper + | Action |
+| --- | --- |
+| `Space` | Switch between stack and columns |
+| `j` / `k` | Focus the next / previous window in the group |
+| `h` / `l` | Focus the left / right column |
+| `o` / `g` | Move the focused window to the other column / swap columns |
+| `[` / `]` / `=` | Move the divider left / right / reset it |
+| `r` | Reapply the layout |
+| `w` | Open the window chooser, including discovered minimized and native-fullscreen windows |
+| `'` | Return to the previous managed **window** |
+| `0` | Return to the previous **Space**, including a native-fullscreen Space |
+| `1`–`9` | Focus an existing regular Desktop by position, skipping fullscreen Spaces |
+| `n` / `p` / `d` | Next regular Desktop / previous regular Desktop by position / create a Desktop |
 
-Canary A does **not** include a bar, chooser, native-Space commands or navigation, fullscreen commands/effects, configured rules, columns controls, legacy workspace/modal controls, or compatibility behavior. Do not rely on legacy documentation or older releases for this candidate's behavior.
+## Run from source
 
-A confirmed switch away from the original regular Space suspends this candidate non-destructively. It does not adopt or manage the new Space. Commands reject while suspended; returning to the original confirmed Space restarts observation and retains the original replacement Core state.
+The supported setup is macOS 26.x on Apple Silicon with the built-in display, SIP enabled, and Hammerspoon 1.1.1 installed in `/Applications` with Accessibility access. Set the menu bar to auto-hide **Always** and disable automatic rearrangement of Spaces; see [macOS settings](docs/macos-settings.md).
 
-## Requirements and switch gate
+1. From the repo root, run `./10bucks.spoon/native/build.sh` with the Xcode Command Line Tools installed. This builds the two native modules inside the Spoon.
+2. With any previous manager stopped and backed up, copy the **whole** `10bucks.spoon` directory (including `native/build`) into `~/.hammerspoon/Spoons/`.
+3. Copy [config.example.lua](10bucks.spoon/config.example.lua) to `~/.config/10bucks/config.lua` (or `$XDG_CONFIG_HOME/10bucks/config.lua`). Set `builtInDisplayUUID` to your built-in display's UUID. With only that display connected, run `hs.screen.mainScreen():getUUID()` in the Hammerspoon console to read it. You can remap or disable hotkeys, set `columnGap`, and add ordered rules to manage, exclude, or fullscreen newly created windows.
+4. Add this to `~/.hammerspoon/init.lua`, then reload Hammerspoon when you're ready for it to manage your windows:
 
-- macOS 26.x on Apple Silicon, Hammerspoon 1.1.1, SIP enabled, and the built-in display; see [macOS settings](docs/macos-settings.md).
-- Accessibility access granted to Hammerspoon.
-- A verified built-in display UUID placed in the config before startup.
-- **Explicit human approval** for the duration and disruption of a Canary A switch. Normal development must not install, reload, repoint the Spoon symlink, or start this runtime.
+   ```lua
+   hs.loadSpoon("10bucks")
+   spoon["10bucks"]:configureFile():start()
+   ```
 
-Before any approved switch, capture the stable runtime target and semantic baseline, stop it completely, then load only the candidate. Restore stable after the session unless approval explicitly says otherwise. See [the rewrite plan](docs/rewrite-plan.md) for the required canary/rollback process.
+## Development
 
-## Candidate configuration
-
-Copy `10bucks.spoon/config.example.lua` to `~/.config/10bucks/config.lua`, replace the placeholder with the UUID recorded during the approved switch preflight, and keep only the supported `hotkeys` entries. The UUID is machine-specific: do not commit it.
-
-```lua
-local hyper = { "cmd", "alt", "ctrl", "shift" }
-return {
-  builtInDisplayUUID = "UUID-FROM-APPROVED-PREFLIGHT",
-  hotkeys = {
-    cycleLayout = { hyper, "space" },
-    focusLeftGroup = { hyper, "h" },
-    focusRightGroup = { hyper, "l" },
-    focusNext = { hyper, "j" },
-    focusPrevious = { hyper, "k" },
-    focusManagedPrevious = { hyper, "'" },
-    moveFocusedToOtherGroup = { hyper, "o" },
-    swapGroups = { hyper, "g" },
-    resizeLeft = { hyper, "[" },
-    resizeRight = { hyper, "]" },
-    resetRatio = { hyper, "=" },
-    reflow = { hyper, "r" },
-  },
-}
-```
-
-Set one of these twelve named bindings to `false` to disable it. No other configuration keys or bindings are supported by Canary A.
-
-## Rewrite contracts
-
-The target contracts remain authoritative; they describe the approved rewrite, not all behavior implemented by this candidate:
-
-- [Target invariants](docs/invariants.md)
-- [Architecture](docs/architecture.md)
-- [Rewrite plan](docs/rewrite-plan.md)
-- [Performance contract](docs/performance.md)
-- [POC evidence policy](docs/pocs/README.md)
-
-## Development checks
-
-Pure/fake checks do not authorize a live switch:
-
-```sh
-lua tests/run.lua
-git diff --check
-```
-
-Do not run the local install script or reload Hammerspoon from this rewrite worktree without the approval described above.
+Run `lua tests/run.lua` for the Lua suite. It checks state and command behavior; it does not verify native focus or Space transitions. See [behavioral invariants](docs/invariants.md), [architecture](docs/architecture.md), and [native experiment records](docs/pocs/README.md) for the design and platform evidence.
