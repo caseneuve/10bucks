@@ -344,11 +344,14 @@ every sample. Records all expected posted/callback/request/AXPress/confirmation
 pairs in `desktop-benchmark.json`, zero loss/duplication required, with before/after
 existing instrumentation. Nearest-rank p95 posted→request ≤50ms; concurrent
 benign service p95≤50ms/max≤100ms; native completion is reported separately.
-Failed budget rows are preserved before assertion. Aggregate three/five batches
-and report median/p95/max with `scenarios.desktop_switching.summarize_batches`
-(pure JSON-artifact analysis; rejects incomplete/censored sets). One batch is not
-the complete benchmark gate. This
-in-process posted-event measurement does **not** prove responsiveness to input
+Failed budget rows are preserved before assertion. Use
+`benchmarks.desktop_switching.summarize_batches` on the decoded JSON artifacts:
+it requires at least three complete warm runs (exactly ten samples each) and five
+complete cold runs (exactly one sample each), with distinct runner `run` nonces.
+It reports pooled median/p95/max without masking a failed run's budget result.
+Use `summarize_batch` for single-run diagnostics, including older artifacts without
+a nonce; that is not the complete benchmark gate. This in-process posted-event
+measurement does **not** prove responsiveness to input
 posted while Hammerspoon is blocked, physical-input or representative-host
 performance; an independent timestamped sender remains coordinator evidence.
 

@@ -1,11 +1,12 @@
 """Deterministic oracle negatives; these are NOT native platform evidence."""
 from collections import Counter
 from copy import deepcopy
+import json
 import unittest
 
 from scenarios.columns_close_recovery import AcceptanceFailure, Frame, Observation
 from scenarios.desktop_switching import run, SWITCHES, TOPOLOGY, fullscreen
-from benchmarks.desktop_switching import benchmark, nearest_rank, summarize_batches
+from benchmarks.desktop_switching import benchmark, nearest_rank, summarize_batch, summarize_batches
 
 
 class Driver:
@@ -245,20 +246,69 @@ class DesktopChecks(unittest.TestCase):
             self.assertEqual(d.result['lost'], 0)
             self.assertLess(d.time, 55)
 
-    def test_complete_benchmark_aggregation_rejects_censoring(self):
+    @staticmethod
+    def benchmark_batches():
         batches = []
-        for mode, repeats in (('warm', 3), ('cold', 5)):
-            for _ in range(repeats):
-                d = Driver()
-                benchmark(d, mode=mode, clock=d.clock, sleep=d.sleep)
-                batches.append(d.result)
+        for mode in ('warm',) * 3 + ('cold',) * 5:
+            d = Driver()
+            d.time = 60 * len(batches)
+            benchmark(d, mode=mode, clock=d.clock, sleep=d.sleep)
+            batches.append(dict(d.result, run=f'{len(batches):032x}'))
+        return batches
+
+    def test_independent_benchmark_population(self):
+        # PERF-004: three independent warm runs and five independent cold runs.
+        batches = self.benchmark_batches()
         summary = summarize_batches(batches)
         self.assertEqual(summary['warm']['count'], 30)
         self.assertEqual(summary['cold']['count'], 5)
         self.assertTrue(all(row['budgetPassed'] for row in summary.values()))
-        with self.assertRaises(AcceptanceFailure): summarize_batches(batches[:-1])
-        batches[0]['status'] = 'sampling'
-        with self.assertRaises(AcceptanceFailure): summarize_batches(batches)
+        for incomplete in (batches[:-1], [dict(batches[0], status='sampling'), *batches[1:]],
+                           [dict(batches[0], lost=1), *batches[1:]],
+                           [dict(batches[0], expected=9), *batches[1:]]):
+            with self.assertRaises(AcceptanceFailure): summarize_batches(incomplete)
+
+    def test_benchmark_rejects_replayed_or_unidentified_runs(self):
+        batches = self.benchmark_batches()
+        replay = json.loads(json.dumps(batches[-2]))  # copied artifact, not the same object
+        missing_id = {k: v for k, v in batches[-1].items() if k != 'run'}
+        for case, replayed in (('exact extra', [*batches, batches[-2]]),
+                               ('copied replacement', [*batches[:-1], replay]),
+                               ('cross-mode', [*batches[:-1], dict(batches[-1], run=batches[0]['run'])]),
+                               ('missing identity', [*batches[:-1], missing_id])):
+            with self.subTest(case=case), self.assertRaisesRegex(AcceptanceFailure, 'run identit'):
+                summarize_batches(replayed)
+
+    def test_benchmark_rejects_uneven_or_self_declared_quotas(self):
+        for mode, start in (('warm', 0), ('cold', 3)):
+            batches = self.benchmark_batches()
+            # Keep the total unchanged and both self-reported counts consistent.
+            moved = batches[start]['samples'].pop()
+            batches[start + 1]['samples'].append(moved)
+            for batch in batches[start:start + 2]:
+                batch['expected'] = len(batch['samples'])
+            with self.subTest(mode=mode), self.assertRaisesRegex(AcceptanceFailure, 'samples per run'):
+                summarize_batches(batches)
+
+        batches = self.benchmark_batches()
+        # An oversized run cannot replace a missing invocation either.
+        batches[0]['samples'].extend(batches.pop(1)['samples'])
+        batches[0]['expected'] = len(batches[0]['samples'])
+        with self.assertRaisesRegex(AcceptanceFailure, 'samples per run'):
+            summarize_batches(batches)
+
+    def test_single_batch_diagnostics_and_budget_failure_survive_pooling(self):
+        batches = self.benchmark_batches()
+        smoke = deepcopy(batches[0])
+        del smoke['run']  # legacy artifacts still support single-batch diagnostics
+        self.assertTrue(summarize_batch(smoke)['budgetPassed'])
+        batches[0]['samples'][0]['posted'] -= .1
+        self.assertFalse(summarize_batch(batches[0])['budgetPassed'])
+        warm = summarize_batches(batches)['warm']
+        self.assertEqual(warm['count'], 30)
+        self.assertLessEqual(warm['stats']['postedToRequestMs']['p95'], 50)
+        self.assertGreater(warm['stats']['postedToRequestMs']['max'], 100)
+        self.assertFalse(warm['budgetPassed'])
 
     def test_separate_fullscreen_sequence(self):
         d = FullscreenDriver()

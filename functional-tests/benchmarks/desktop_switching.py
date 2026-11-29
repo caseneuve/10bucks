@@ -3,42 +3,70 @@ from scenarios.desktop_switching import *
 from copy import deepcopy
 import math
 
+SAMPLES_PER_RUN = {'warm': 10, 'cold': 1}
+MINIMUM_RUNS = {'warm': 3, 'cold': 5}
+
+
 def nearest_rank(values, percentile):
     ordered = sorted(values)
     return ordered[max(0, math.ceil(len(ordered) * percentile) - 1)]
 
 
+def _summarize_rows(rows):
+    stats = {}
+    for name, start, end in (
+            ('postedToCallbackMs', 'posted', 'callback'),
+            ('postedToRequestMs', 'posted', 'request'),
+            ('requestToPressMs', 'request', 'press'),
+            ('requestToNativeConfirmationMs', 'request', 'confirmation'),
+            ('benignServiceMs', 'benignPosted', 'benignCallback')):
+        values = [1000 * (r[end] - r[start]) for r in rows]
+        if any(not math.isfinite(v) or v < 0 for v in values):
+            raise AcceptanceFailure('invalid benchmark timestamps')
+        stats[name] = {'median': nearest_rank(values, .5),
+                       'p95': nearest_rank(values, .95), 'max': max(values)}
+    passed = (stats['postedToRequestMs']['p95'] <= 50
+              and stats['benignServiceMs']['p95'] <= 50
+              and stats['benignServiceMs']['max'] <= 100)
+    return {'count': len(rows), 'stats': stats, 'budgetPassed': passed}
+
+
+def summarize_batch(batch):
+    """Diagnostic stats for one measured batch, not a population gate."""
+    rows = batch.get('samples', [])
+    if (batch.get('status') != 'measured' or batch.get('lost') != 0
+            or not rows or batch.get('expected') != len(rows)):
+        raise AcceptanceFailure('incomplete/censored benchmark batch')
+    return _summarize_rows(rows)
+
+
 def summarize_batches(batches):
-    """Pure artifact analysis; reject incomplete/censored sets rather than dropping rows."""
+    """Validate independent run quotas before reporting pooled statistics."""
+    seen = set()
+    rows = {mode: [] for mode in MINIMUM_RUNS}
+    run_budgets = {mode: [] for mode in MINIMUM_RUNS}
+    for batch in batches:
+        mode = batch.get('mode')
+        if mode not in SAMPLES_PER_RUN:
+            raise AcceptanceFailure('unknown desktop-switch benchmark mode')
+        run = batch.get('run')
+        if not isinstance(run, str) or not run.strip() or run in seen:
+            raise AcceptanceFailure('missing or duplicate benchmark run identity')
+        seen.add(run)
+        quota = SAMPLES_PER_RUN[mode]
+        if len(batch.get('samples', [])) != quota:
+            raise AcceptanceFailure(f'{mode} requires exactly {quota} samples per run')
+        run_budgets[mode].append(summarize_batch(batch)['budgetPassed'])
+        rows[mode].extend(batch['samples'])
+
     result = {}
-    for mode, minimum in (('warm', 30), ('cold', 5)):
-        rows = []
-        for batch in batches:
-            if batch.get('mode') != mode:
-                continue
-            samples = batch.get('samples', [])
-            if (batch.get('status') != 'measured' or batch.get('lost') != 0
-                    or batch.get('expected') != len(samples)):
-                raise AcceptanceFailure('incomplete/censored benchmark batch')
-            rows.extend(samples)
-        if len(rows) < minimum:
-            raise AcceptanceFailure(f'{mode} needs at least {minimum} complete samples')
-        stats = {}
-        for name, start, end in (
-                ('postedToCallbackMs', 'posted', 'callback'),
-                ('postedToRequestMs', 'posted', 'request'),
-                ('requestToPressMs', 'request', 'press'),
-                ('requestToNativeConfirmationMs', 'request', 'confirmation'),
-                ('benignServiceMs', 'benignPosted', 'benignCallback')):
-            values = [1000 * (r[end] - r[start]) for r in rows]
-            if any(not math.isfinite(v) or v < 0 for v in values):
-                raise AcceptanceFailure('invalid benchmark timestamps')
-            stats[name] = {'median': nearest_rank(values, .5),
-                           'p95': nearest_rank(values, .95), 'max': max(values)}
-        passed = (stats['postedToRequestMs']['p95'] <= 50
-                  and stats['benignServiceMs']['p95'] <= 50
-                  and stats['benignServiceMs']['max'] <= 100)
-        result[mode] = {'count': len(rows), 'stats': stats, 'budgetPassed': passed}
+    for mode, minimum in MINIMUM_RUNS.items():
+        if len(run_budgets[mode]) < minimum:
+            raise AcceptanceFailure(f'{mode} needs at least {minimum} complete runs')
+        summary = _summarize_rows(rows[mode])
+        # Pooled percentiles must not hide a measured run's budget failure.
+        summary['budgetPassed'] = summary['budgetPassed'] and all(run_budgets[mode])
+        result[mode] = summary
     return result
 
 
@@ -69,7 +97,7 @@ def benchmark(driver, *, mode='warm', clock=time.monotonic, sleep=time.sleep):
                         topology(o, target) and workspace(o, target)
                         and o.commands_received.get(command, 0) == before + 1)
     samples = []
-    expected_count = 10 if mode == 'warm' else 1
+    expected_count = SAMPLES_PER_RUN[mode]
     driver.benchmark_record({'mode': mode, 'expected': expected_count, 'samples': [],
                              'status': 'sampling', 'calibration': calibration})
     for index in range(expected_count):
@@ -101,7 +129,7 @@ def benchmark(driver, *, mode='warm', clock=time.monotonic, sleep=time.sleep):
                         'press': press, 'confirmation': confirmation,
                         'benignPosted': at('posted', 'benignService'),
                         'benignCallback': at('callback', 'benignService')})
-    result = {'mode': mode, 'samples': samples, 'expected': len(samples), 'lost': 0,
+    result = {'mode': mode, 'samples': samples, 'expected': expected_count, 'lost': 0,
               'calibration': calibration, 'status': 'measured',
               'scope': 'guest posted-event service; cold runtime, not cold OS/physical input',
               'initialInstrumentation': initial_instrumentation,

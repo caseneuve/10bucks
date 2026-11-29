@@ -236,6 +236,8 @@ def main():
             (results / 'close-investigation.json').write_text(json.dumps(value, indent=2) + '\n')
 
         def benchmark_record(self, value):
+            if benchmark_name == 'desktop_switching':
+                value = dict(value, run=nonce)
             (results / ('rules-benchmark-analysis.json' if rules_benchmark else 'desktop-benchmark.json')).write_text(json.dumps(value, indent=2) + '\n')
 
         def benchmark_result(self):
