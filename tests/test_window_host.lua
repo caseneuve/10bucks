@@ -265,14 +265,40 @@ return {
     assert(not host:discoveryStatus().complete and f.focusRequests == 0)
     host:stop()
   end,
-  ["DISC-001: unknown Space type is explicitly incomplete, not an empty success"] = function()
-    local f, host, _, events, _, _, _, callback = discoveryFixture()
-    f.hs.spaces.spaceType = function() return nil end
-    host:subscribeExistingWindows(callback)
-    local status = host:discoveryStatus()
-    assert(not status.pending and not status.complete and status.reason == "ownership-unavailable")
-    assert(#events == 0 and f.focusRequests == 0)
-    host:stop()
+  ["DISC-001 RULE-004: incomplete startup still watches running apps for later creation"] = function()
+    for _, source in ipairs({ "inventory", "allSpaces", "spaceType", "windowsForSpace" }) do
+      local f, host, _, events, timers, _, later, callback = discoveryFixture()
+      local api = source == "inventory" and host.nativeDiscovery or f.hs.spaces
+      local read = api[source]
+      api[source] = function() return nil end
+      local app, enumerations, jobs = later:application(), 0, 0
+      f.hs.application.runningApplications = function()
+        enumerations = enumerations + 1; return { app, app }
+      end
+      host.nativeDiscovery.create = function() jobs = jobs + 1 end
+      host:subscribeExistingWindows(callback)
+      local reason = (source == "inventory" or source == "allSpaces") and "inventory-unavailable" or "ownership-unavailable"
+      local status = host:discoveryStatus()
+      assert(not status.pending and not status.complete and status.unresolvedCount == 0 and status.reason == reason, source)
+      assert(#events == 0 and f.scans == 0 and jobs == 0 and #timers == 0, source)
+      local watcher = assert(f.appWatchers[1], source .. ": missing running-app watcher")
+      assert(#f.appWatchers == 1 and enumerations == 1, source)
+
+      -- Only the new window's targeted Space-type read needs to recover.
+      if source == "spaceType" then api[source] = read end
+      later.id = function() return 12 end
+      watcher.callback(later, "AXWindowCreated")
+      assert(#events == 1 and events[1].kind == "ready" and events[1].handle == later, source)
+      assert(events[1].metadata.origin == "created" and events[1].metadata.spaceId == 11, source)
+      assert(f.focusedWindowQueries == 0 and f.focusRequests == 0, source)
+      assert(enumerations == 1 and f.scans == 0 and jobs == 0 and #timers == 0, source)
+      assert(host:discoveryStatus().reason == reason, source)
+      host:stop(); host:start()
+      assert(watcher.stopped, source)
+      watcher.callback(later, "AXWindowCreated")
+      assert(#events == 1 and not next(host.handles), source)
+      host:stop()
+    end
   end,
   ["DISC-001 LIFE-004: reentrant stop and restart cannot finish or cancel a replacement job"] = function()
     local f, host, job, _, _, complete, _, callback = discoveryFixture()
@@ -297,18 +323,29 @@ return {
       host:stop()
     end
   end,
-  ["LIFE-004: stop during multi-application bootstrap cannot attach later applications or leak returned watcher"] = function()
-    local f, app = fake()
-    local host = Host.new(f.hs, { displayId = "d", regularSpaceId = 9 }):start()
-    local secondCalls, returnedStopped = 0, false
-    local second = { pid = function() return 8 end, newWatcher = function() secondCalls = secondCalls + 1 end }
-    f.hs.application.runningApplications = function() return { app, second } end
-    app.newWatcher = function()
+  ["LIFE-004: stop during first or last app attachment prevents startup discovery"] = function()
+    for _, stopLast in ipairs({ false, true }) do
+      local f, app = fake()
+      local host = Host.new(f.hs, { displayId = "d", regularSpaceId = 9 }):start()
+      local secondCalls, topologyReads, published = 0, 0, 0
+      local returnedStarted, returnedStopped = false, false
+      local function stopDuringAttachment()
+        host:stop()
+        if stopLast then host:start() end
+        return { start = function() returnedStarted = true end, stop = function() returnedStopped = true end }
+      end
+      local second = { pid = function() return 8 end, newWatcher = function()
+        secondCalls = secondCalls + 1; return stopDuringAttachment()
+      end }
+      f.hs.application.runningApplications = function() return { app, second } end
+      f.hs.spaces.allSpaces = function() topologyReads = topologyReads + 1; return { d = { 9 } } end
+      if not stopLast then app.newWatcher = stopDuringAttachment end
+      host:subscribeExistingWindows(function() published = published + 1 end)
+      assert(returnedStopped and not returnedStarted and secondCalls == (stopLast and 1 or 0))
+      assert(topologyReads == 0 and f.scans == 0 and published == 0)
+      assert(host:discoveryStatus().reason == "stopped" and not next(host.owned) and not next(host.handles))
       host:stop()
-      return { start = function() error("stopped watcher must not start") end, stop = function() returnedStopped = true end }
     end
-    host:subscribeExistingWindows(function() error("stopped bootstrap must not publish") end)
-    assert(returnedStopped and secondCalls == 0 and not next(host.owned) and not next(host.handles))
   end,
   ["LIFE-004: async setup faults reentry and mailbox faults clean exact resources"] = function()
     for _,phase in ipairs({'create','set','timer','poll','stopTimer'})do

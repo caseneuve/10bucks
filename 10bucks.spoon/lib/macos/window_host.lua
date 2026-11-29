@@ -664,26 +664,44 @@ end
 function Host:_bootstrapWindows(callback)
   local factory = self.nativeDiscovery or require("lib.macos.regular_discovery")
   local generation, candidates, seen, missing = self.generation, {}, {}, {}
+  local function bootstrapCurrent()
+    return self.started and generation == self.generation
+  end
+  local function finish(count, reason)
+    self.startupDiscovery = { pending = false, complete = count == 0 and not reason,
+      unresolvedCount = count, reason = reason }
+  end
+  if not bootstrapCurrent() then return end
   self.startupDiscovery = { pending = true, complete = false, unresolvedCount = 0 }
+  -- Missing startup hints prevent discovery, not future lifecycle observation.
+  self:_record("bootstrapApplicationQueries")
+  local apps = self.hs.application.runningApplications()
+  for _, app in ipairs(apps) do
+    if not bootstrapCurrent() then return end
+    pcall(self._attachApp, self, app, callback)
+  end
+  if not bootstrapCurrent() then return end
+
   local topology = moduleCall(self.hs.spaces.allSpaces)
+  if not bootstrapCurrent() then return end
   local inventory = moduleCall(factory.inventory)
+  if not bootstrapCurrent() then return end
   if type(topology) ~= "table" or type(inventory) ~= "table" then
-    self.startupDiscovery = { pending = false, complete = false, unresolvedCount = 0, reason = "inventory-unavailable" }
-    return
+    return finish(0, "inventory-unavailable")
   end
   local listed, fullscreenPids = {}, {}
   for _, spaces in pairs(topology) do
     for _, space in ipairs(spaces) do
       local kind = moduleCall(self.hs.spaces.spaceType, space)
+      if not bootstrapCurrent() then return end
       if not kind then
-        self.startupDiscovery = { pending = false, complete = false, unresolvedCount = 0, reason = "ownership-unavailable" }
-        return
+        return finish(0, "ownership-unavailable")
       end
       if kind == "user" or kind == "fullscreen" then
         local ids = moduleCall(self.hs.spaces.windowsForSpace, space)
+        if not bootstrapCurrent() then return end
         if type(ids) ~= "table" then
-          self.startupDiscovery = { pending = false, complete = false, unresolvedCount = 0, reason = "ownership-unavailable" }
-          return
+          return finish(0, "ownership-unavailable")
         end
         for _, id in ipairs(ids) do listed[id] = kind end
       end
@@ -695,13 +713,11 @@ function Host:_bootstrapWindows(callback)
       if listed[row.windowId] == "fullscreen" then fullscreenPids[row.pid] = true end
     end
   end
-  self:_record("bootstrapApplicationQueries")
-  for _, app in ipairs(self.hs.application.runningApplications()) do
-    if not self.started or generation ~= self.generation then return end
-    pcall(self._attachApp, self, app, callback)
+  for _, app in ipairs(apps) do
+    if not bootstrapCurrent() then return end
     local pid = call(app, "pid")
     local function accept(window, fullscreenOnly)
-      if not self.started or generation ~= self.generation then return end
+      if not bootstrapCurrent() then return end
       local id = call(window, "id")
       local candidate = candidates[id]
       if candidate and not seen[id] and candidate.pid == pid
@@ -714,10 +730,11 @@ function Host:_bootstrapWindows(callback)
     if type(windows) == "table" then for _, window in ipairs(windows) do accept(window) end end
     -- A background app can expose its fullscreen main window but no AXWindows.
     -- Reading this attribute neither activates the app nor requests focus.
-    if fullscreenPids[pid] and self.started and generation == self.generation then
+    if fullscreenPids[pid] and bootstrapCurrent() then
       accept(call(app, "mainWindow"), true)
     end
   end
+  if not bootstrapCurrent() then return end
   local captured = {}
   for id, row in pairs(candidates) do
     if not seen[id] then
@@ -734,13 +751,9 @@ function Host:_bootstrapWindows(callback)
     if a.pid ~= b.pid then return a.pid < b.pid end
     return a.windowId < b.windowId
   end)
-  local function finish(count, reason)
-    self.startupDiscovery = { pending = false, complete = count == 0 and not reason,
-      unresolvedCount = count, reason = reason }
-  end
   if #missing == 0 then finish(0); return end
   local job = moduleCall(factory.create, missing)
-  if not self.started or generation ~= self.generation then
+  if not bootstrapCurrent() then
     if job then call(job, "cancel") end
     return
   end
