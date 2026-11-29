@@ -25,7 +25,8 @@ local NativeChooser = require("lib.macos.chooser")
 
 local Tenbucks = {}
 Tenbucks.__index = Tenbucks
-Tenbucks.name, Tenbucks.version = "10bucks", "Canary A"
+Tenbucks.name = "10bucks"
+Tenbucks.version = "0.1.0"
 Tenbucks.defaultHotkeys = Config.defaults.hotkeys
 
 function Tenbucks.new(nativeValidity, nativeDiscovery)

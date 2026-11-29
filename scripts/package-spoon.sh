@@ -6,8 +6,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 version="$(tr -d '[:space:]' < "$root/VERSION")"
 output="${1:-$root/dist/10bucks.spoon.zip}"
 
-if [[ ! "$version" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+|-alpha\.[0-9]+)?$ ]]; then
-  echo "VERSION must be YYYY.MM.DD, YYYY.MM.DD.N, or YYYY.MM.DD-alpha.N; found: $version" >&2
+if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+  echo "VERSION must be MAJOR.MINOR.PATCH; found: $version" >&2
   exit 1
 fi
 

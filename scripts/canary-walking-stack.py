@@ -223,7 +223,7 @@ def capture_status(args):
     if candidate_commit() != before["candidateCommit"] or link_target(args.link) != str(SPOON):
         raise RuntimeError("candidate commit or installed symlink no longer matches capture")
     probe=candidate_probe()
-    if probe.get("version") != before["runtimeVersion"] or probe.get("spoonVersion") != "Canary A" or not probe.get("started") or not (probe.get("canary") or {}).get("enabled"):
+    if probe.get("version") != before["runtimeVersion"] or probe.get("spoonVersion") != (ROOT / "VERSION").read_text().strip() or not probe.get("started") or not (probe.get("canary") or {}).get("enabled"):
         raise RuntimeError("loaded runtime is not the verified candidate")
     return probe
 

@@ -1,9 +1,8 @@
 # Releasing 10bucks
 
-Releases are identified by date: `YYYY.MM.DD` in UTC. Alpha pre-releases
-append `-alpha.N`, for example `2026.08.22-alpha.1`. If a correction needs a
-second stable release on the same date, append a numeric revision, for example
-`2026.08.22.2`. Git tags are the version prefixed with `v`.
+Use `MAJOR.MINOR.PATCH`, starting at `0.1.0` for the rewritten engine.
+During `0.x` development, bump the patch for fixes and the minor for new features
+or incompatible config changes. Git tags prefix the version with `v`.
 
 ## Release checklist
 
@@ -31,8 +30,7 @@ second stable release on the same date, append a numeric revision, for example
 
 Pushing that tag starts the `Release Spoon` GitHub Actions workflow. It checks
 that the tag and `VERSION` agree, builds and validates the archive, then creates
-the GitHub Release with `10bucks.spoon.zip` attached. Tags ending in `-alpha.N`
-are published as GitHub pre-releases. Do not create the GitHub Release manually.
+the GitHub Release with `10bucks.spoon.zip` attached. Do not create the GitHub Release manually.
 
 A user can download the attached ZIP, uncompress it if necessary, and
 double-click `10bucks.spoon` in Finder; Hammerspoon installs it into
