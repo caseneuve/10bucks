@@ -26,16 +26,22 @@ case "$output" in
   *) output="$root/$output" ;;
 esac
 
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+rsync -a --exclude=/native/build/ --exclude=.DS_Store "$root/10bucks.spoon/" "$stage/10bucks.spoon/"
+"$stage/10bucks.spoon/native/build.sh"
+
 mkdir -p "$(dirname "$output")"
 rm -f "$output"
 (
-  cd "$root"
-  zip -q -r "$output" 10bucks.spoon -x '*/.DS_Store'
+  cd "$stage"
+  zip -q -r "$output" 10bucks.spoon
 )
 
 unzip -tq "$output" >/dev/null
 archive_entries="$(unzip -Z1 "$output")"
-for required_file in 10bucks.spoon/init.lua 10bucks.spoon/config.example.lua 10bucks.spoon/LICENSE; do
+for required_file in 10bucks.spoon/init.lua 10bucks.spoon/config.example.lua 10bucks.spoon/LICENSE \
+    10bucks.spoon/native/build/{ax_validity,regular_discovery}.so; do
   if ! grep -Fxq "$required_file" <<< "$archive_entries"; then
     echo "Archive does not contain $required_file" >&2
     exit 1
