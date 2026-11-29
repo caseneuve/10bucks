@@ -1,312 +1,262 @@
-local Model = require("lib.model")
-local Runtime = require("lib.runtime")
-local Coordinator = require("lib.layouts.coordinator")
+local Core = require("lib.core")
 local Stack = require("lib.layouts.stack")
 local Columns = require("lib.layouts.columns")
 
--- This deliberately test-local composition exercises the pure seams without
--- becoming production composition. Its oracle is independent of Model's
--- member arrays and its PRNG has no dependency on math.random.
 local DISPLAY, SPACE = "built-in", "space-1"
-local STEPS = 240
-local SEEDS = { 104729, 271828, 314159, 987643 }
 
-local function copy(value, seen)
-  if type(value) ~= "table" then return value end
-  seen = seen or {}
-  assert(not seen[value], "test data unexpectedly cyclic")
-  local result = {}
-  seen[value] = result
-  for key, item in pairs(value) do result[copy(key, seen)] = copy(item, seen) end
-  seen[value] = nil
-  return result
-end
-
-local function equal(left, right)
-  if type(left) ~= type(right) then return false end
-  if type(left) ~= "table" then return left == right end
-  for key, value in pairs(left) do if not equal(value, right[key]) then return false end end
-  for key in pairs(right) do if left[key] == nil then return false end end
+local function equal(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+  for k, v in pairs(a) do if not equal(v, b[k]) then return false end end
+  for k in pairs(b) do if a[k] == nil then return false end end
   return true
 end
 
-local function sameSet(left, right)
-  if #left ~= #right then return false end
-  local seen = {}
-  for _, value in ipairs(left) do seen[value] = (seen[value] or 0) + 1 end
-  for _, value in ipairs(right) do
-    if not seen[value] then return false end
-    seen[value] = seen[value] - 1
-    if seen[value] == 0 then seen[value] = nil end
-  end
-  return next(seen) == nil
-end
-
-local function fail(seed, step, action, message)
-  error(string.format("seed=%d step=%d action=%s: %s", seed, step, action, message), 3)
-end
-
-local function assertThat(value, seed, step, action, message)
-  if not value then fail(seed, step, action, message) end
-end
-
-local function dependencies()
-  return {
-    layoutIds = { "stack", "columns" },
-    registry = { stack = Stack, columns = Columns },
-    layoutConfigs = { columns = { minRatio = 0.25, maxRatio = 0.75, defaultRatio = 0.5 } },
-  }
-end
-
-local function availability(manager)
-  local result = {}
-  for id, window in pairs(manager.windows) do result[id] = Model.isAvailable(window) end
-  return result
-end
-
-local function context(manager)
-  local actual = manager.focus.actualWindow.id
-  return {
-    displayId = DISPLAY,
-    spaceId = SPACE,
-    focusedMemberId = manager.windows[actual] and actual or nil,
-    availableMembers = availability(manager),
-  }
-end
-
-local function memberIds(manager)
-  return manager.spaces[SPACE].memberIds
-end
-
-local function makeComposite()
-  local manager = Model.new({ displayId = DISPLAY, activeRegularSpaceId = SPACE })
-  return { manager = manager, coordinators = { [SPACE] = Coordinator.initialState({}, context(manager), dependencies()) } }
-end
-
-local function layoutMembers(coordinator)
-  local result = {}
-  for id, state in pairs(coordinator.layouts) do result[id] = Coordinator and dependencies().registry[id].memberIds(state) end
-  return result
-end
-
-local function validateComposite(state)
-  local valid, err = Model.validate(state.manager)
-  if not valid then return false, err end
-  local coordinator = state.coordinators[SPACE]
-  if type(coordinator) ~= "table" then return false, "missing per-Space coordinator" end
-  return Coordinator.validate(coordinator, memberIds(state.manager), context(state.manager), dependencies())
-end
-
-local function reduceComposite(current, transaction)
-  local manager = current.manager
-  if transaction.model then manager = Model.reduce(manager, transaction.model) end
-  local coordinator = current.coordinators[SPACE]
-  local oldIds, newIds = memberIds(current.manager), memberIds(manager)
-  local old, new = {}, {}
-  for _, id in ipairs(oldIds) do old[id] = true end
-  for _, id in ipairs(newIds) do new[id] = true end
-  local ctx = context(manager)
-
-  -- The model's post-reduction member list is authoritative: propagate
-  -- permanent removals, admissions, and actual managed focus in that order.
-  for _, id in ipairs(oldIds) do
-    if not new[id] then coordinator = Coordinator.reduce(coordinator, { type = "Remove", memberId = id }, newIds, ctx, dependencies()) end
-  end
-  for _, id in ipairs(newIds) do
-    if not old[id] then coordinator = Coordinator.reduce(coordinator, { type = "Admit", memberId = id }, newIds, ctx, dependencies()) end
-  end
-  if transaction.model and transaction.model.type == "ActualFocusChanged" and manager.windows[transaction.model.id] then
-    coordinator = Coordinator.reduce(coordinator, { type = "ManagedFocusObserved", memberId = transaction.model.id }, newIds, ctx, dependencies())
-  end
-  if transaction.command then coordinator = Coordinator.reduce(coordinator, transaction.command, newIds, ctx, dependencies()) end
-  coordinator = Coordinator.reduce(coordinator, { type = "Synchronize" }, newIds, ctx, dependencies())
-  return { manager = manager, coordinators = { [SPACE] = coordinator } }
-end
-
-local function projectComposite(committed)
-  local before = copy(committed)
-  local intents = Coordinator.project(committed.coordinators[SPACE], availability(committed.manager),
-    { x = 10, y = 20, w = 1200, h = 800 }, context(committed.manager), dependencies())
-  assert(equal(committed, before), "STATE-006 projection mutated committed composite state")
-  return intents
-end
-
 local function ready(id, pid)
-  return { type = "WindowReady", id = id, application = { pid = pid, bundleID = "example." .. pid, name = "Example" },
-    title = "window-" .. id, displayId = DISPLAY, spaceId = SPACE }
+  return { type = "WindowReady", id = id, displayId = DISPLAY, spaceId = SPACE,
+    application = { pid = pid, bundleID = "example." .. pid, name = "Example" }, title = id }
 end
 
-local function prng(seed)
-  local value = seed
-  return function(limit)
-    value = (value * 48271) % 2147483647
-    return (value % limit) + 1
-  end
+local function available(window)
+  local facts = window and window.lifecycle
+  return facts and not (facts.minimized or facts.appHidden or facts.nativeFullscreen)
 end
 
-local function actionFor(index, random)
-  local names = {
-    "ready", "duplicate-ready", "destroy", "terminate", "visible-false", "visible-true", "snapshot-absent",
-    "minimize", "restore", "hide", "unhide", "fullscreen-enter", "fullscreen-exit", "focus-known", "focus-unknown",
-    "cycle-layout", "focus-next", "focus-previous", "group-next", "group-previous", "move", "swap", "resize", "reset", "synchronize", "noop-focus",
-  }
-  return names[index <= #names and index or random(#names)]
+local function orders(layout)
+  local result = {}
+  for i, stack in ipairs(layout.stacks or { layout }) do result[i] = stack.members end
+  return result
 end
 
-local function windowId(random)
-  return "w" .. random(7)
+local function desired(state)
+  return state.manager.focus.desiredBySpace[SPACE]
 end
 
-local function transactionFor(action, random, state)
-  local manager = state.manager
-  local ids = memberIds(manager)
-  local known = ids[random(math.max(1, #ids))] or windowId(random)
-  local pid = random(2) == 1 and 11 or 22
-  local model, command
-  if action == "ready" then model = ready(windowId(random), pid)
-  elseif action == "duplicate-ready" then model = ready(known, pid)
-  elseif action == "destroy" then model = { type = "WindowDestroyed", id = known }
-  elseif action == "terminate" then model = { type = "ApplicationTerminated", pid = pid }
-  elseif action == "visible-false" then model = { type = "WindowVisibilityObserved", id = known, visible = false }
-  elseif action == "visible-true" then model = { type = "WindowVisibilityObserved", id = known, visible = true }
-  elseif action == "snapshot-absent" then model = { type = "WindowAbsentFromSnapshot", id = known }
-  elseif action == "minimize" then model = { type = "WindowMinimized", id = known }
-  elseif action == "restore" then model = { type = "WindowRestored", id = known }
-  elseif action == "hide" then model = { type = "ApplicationHidden", pid = pid }
-  elseif action == "unhide" then model = { type = "ApplicationUnhidden", pid = pid }
-  elseif action == "fullscreen-enter" then model = { type = "WindowEnteredNativeFullscreen", id = known }
-  elseif action == "fullscreen-exit" then model = { type = "WindowExitedNativeFullscreen", id = known }
-  elseif action == "focus-known" then model = { type = "ActualFocusChanged", id = known, title = "focused" }
-  elseif action == "focus-unknown" then model = { type = "ActualFocusChanged", id = "unknown-" .. random(5), title = "popup" }
-  elseif action == "cycle-layout" then command = { type = "CycleLayout" }
-  elseif action == "focus-next" then command = { type = "FocusNext" }
-  elseif action == "focus-previous" then command = { type = "FocusPrevious" }
-  elseif action == "group-next" then command = { type = "FocusRightGroup" }
-  elseif action == "group-previous" then command = { type = "FocusLeftGroup" }
-  elseif action == "move" then command = { type = "MoveFocusedToOther" }
-  elseif action == "swap" then command = { type = "SwapGroups" }
-  elseif action == "resize" then command = { type = "ResizeRatio", ratio = random(3) == 1 and 0.3 or 0.7 }
-  elseif action == "reset" then command = { type = "ResetRatio" }
-  elseif action == "synchronize" then command = { type = "Synchronize" }
-  else model = { type = "ActualFocusChanged", id = manager.focus.actualWindow.id or "unknown-noop", title = "noop" } end
-  return { model = model, command = command }
-end
-
-local function assertOracle(state, oracle, seed, step, action)
-  local actual = memberIds(state.manager)
-  assertThat(equal(actual, oracle), seed, step, action, "manager membership diverged from independent oracle")
-  local seen = {}
-  for _, id in ipairs(actual) do assertThat(not seen[id], seed, step, action, "duplicate manager member"); seen[id] = true end
-  for id, window in pairs(state.manager.windows) do
-    local facts = window.lifecycle
-    assertThat(Model.isAvailable(window) == (not facts.minimized and not facts.appHidden and not facts.nativeFullscreen), seed, step, action, "STATE-008 availability is not conjunction")
-  end
-  local valid, err = validateComposite(state)
-  assertThat(valid, seed, step, action, "validator failed: " .. tostring(err))
-
-  local desired = state.manager.focus.desiredBySpace[SPACE]
-  assertThat(type(desired) == "table" and type(desired.pending) == "boolean"
-    and type(desired.generation) == "number", seed, step, action, "FOCUS-006 desired state malformed")
-  if desired.pending then
-    assertThat(state.manager.windows[desired.targetId] ~= nil, seed, step, action, "FOCUS-006 pending target is not managed")
-  end
-  local coordinator = state.coordinators[SPACE]
-  local activeMembers = dependencies().registry[coordinator.activeLayoutId].memberIds(coordinator.layouts[coordinator.activeLayoutId])
-  assertThat(sameSet(activeMembers, actual), seed, step, action, "active layout membership drift manager=" .. table.concat(actual, ",") .. " layout=" .. table.concat(activeMembers, ","))
-  local members = {}
-  for _, id in ipairs(actual) do members[id] = true end
-  for id, layoutState in pairs(coordinator.layouts) do
-    for _, memberId in ipairs(dependencies().registry[id].memberIds(layoutState)) do
-      assertThat(members[memberId], seed, step, action, "inactive layout retained dead member")
-    end
-  end
-end
-
-local function generated(seed)
-  local random, oracle, actionCounts = prng(seed), {}, {}
-  local derivedSnapshots, observed = {}, {}
-  local runtime
-  runtime = Runtime.new({
-    initialState = makeComposite(), reduce = reduceComposite, validate = validateComposite,
-    deriveIntents = function(committed, transaction, version)
-      local snapshot = copy(committed)
-      local intents = projectComposite(committed)
-      derivedSnapshots[#derivedSnapshots + 1] = { state = snapshot, version = version, action = transaction.action }
-      return intents
-    end,
+local function sequence(seed)
+  local core, observation
+  core = Core.new({
+    displayId = DISPLAY, regularSpaceId = SPACE, workArea = { x = 10, y = 20, w = 1200, h = 800 },
+    layoutDependencies = {
+      layoutIds = { "stack", "columns" }, registry = { stack = Stack, columns = Columns },
+      layoutConfigs = { columns = { minRatio = 0.30, maxRatio = 0.70, defaultRatio = 0.50 } },
+    },
     observeIntents = function(intents, version)
-      local derived = derivedSnapshots[#derivedSnapshots]
-      observed[#observed + 1] = { state = runtime:state(), version = version, intents = copy(intents), derived = derived }
+      assert(not observation, "multiple intent batches for one submission")
+      observation = { intents = intents, version = version, state = core:state() }
     end,
   })
 
-  for step = 1, STEPS do
-    local action = actionFor(step, random)
-    actionCounts[action] = (actionCounts[action] or 0) + 1
-    local before = runtime:state()
-    local beforeLayouts, beforeMembers = layoutMembers(before.coordinators[SPACE]), copy(memberIds(before.manager))
-    local transaction = transactionFor(action, random, before)
-    transaction.action = action
-
-    -- Independent admission/removal oracle; all other observations are non-destructive.
-    local event = transaction.model
-    if event and event.type == "WindowReady" and not (function() for _, id in ipairs(oracle) do if id == event.id then return true end end end)() then
-      oracle[#oracle + 1] = event.id
-    elseif event and event.type == "WindowDestroyed" then
-      for index = #oracle, 1, -1 do if oracle[index] == event.id then table.remove(oracle, index) end end
-    elseif event and event.type == "ApplicationTerminated" then
-      for index = #oracle, 1, -1 do
-        local window = before.manager.windows[oracle[index]]
-        if window and window.application.pid == event.pid then table.remove(oracle, index) end
+  -- Only admissions and authoritative removals change the oracle. PIDs come
+  -- from submitted readiness, not Core's windows or layout membership.
+  local ids, pids, step = {}, {}, 0
+  local function send(event, rejection)
+    step = step + 1
+    local label = ("seed=%s step=%d %s(%s)"):format(seed, step, event.type,
+      tostring(event.id or event.memberId or event.pid or ""))
+    local function check(ok, message) assert(ok, label .. ": " .. message) end
+    if event.type == "WindowReady" and not pids[event.id] then
+      ids[#ids + 1], pids[event.id] = event.id, event.application.pid
+    elseif event.type == "WindowDestroyed" or event.type == "ApplicationTerminated" then
+      for i = #ids, 1, -1 do
+        local id = ids[i]
+        if (event.type == "WindowDestroyed" and id == event.id)
+          or (event.type == "ApplicationTerminated" and pids[id] == event.pid) then
+          pids[id] = nil
+          table.remove(ids, i)
+        end
       end
     end
 
-    local ok, err = runtime:submit(transaction)
-    assertThat(ok, seed, step, action, tostring(err))
-    local after = runtime:state()
-    assertOracle(after, oracle, seed, step, action)
-
-    if action == "visible-false" or action == "visible-true" or action == "snapshot-absent" or action == "minimize" or action == "restore" or action == "hide" or action == "unhide" or action == "fullscreen-enter" or action == "fullscreen-exit" then
-      assertThat(equal(memberIds(after.manager), beforeMembers), seed, step, action, "STATE-004/WIN-004 observation changed membership")
-      assertThat(equal(layoutMembers(after.coordinators[SPACE]), beforeLayouts), seed, step, action, "STATE-004/WIN-004 observation changed layout order")
-    elseif action == "focus-known" or action == "focus-unknown" or action == "noop-focus" then
-      assertThat(equal(memberIds(after.manager), beforeMembers), seed, step, action, "FOCUS-003 changed membership")
-      for id, members in pairs(layoutMembers(after.coordinators[SPACE])) do assertThat(equal(members, beforeLayouts[id]), seed, step, action, "FOCUS-003/WIN-002 reordered " .. id) end
+    local before, version = core:state(), core:version()
+    observation = nil
+    local ok, reason = core:submit(event)
+    if rejection then
+      check(not ok and reason == rejection, "expected " .. rejection .. ", got " .. tostring(reason))
+    elseif not ok then
+      check(event.type == "MoveFocusedToOther" and
+        (reason == "requires-two-columns" or reason == "no-eligible-replacement"), tostring(reason))
+    end
+    local after = core:state()
+    check(observation and observation.version == core:version() and equal(observation.state, after),
+      "STATE-002 observer did not see committed state")
+    local intents = observation.intents
+    if not ok then
+      check(version == core:version() and equal(before, after) and #intents == 0,
+        "rejected command changed state or emitted effects")
+    end
+    if event.type == "Reflow" then
+      check(equal(before, after), "STATE-006 Reflow changed state")
     end
 
-    local observation = observed[#observed]
-    assertThat(observation.version == observation.derived.version and equal(observation.state, observation.derived.state), seed, step, action, "STATE-002 observer did not see derived committed state")
-    local available = availability(after.manager)
-    local emitted = {}
-    for _, intent in ipairs(observation.intents) do
-      assertThat(available[intent.windowId] == true and not emitted[intent.windowId], seed, step, action, "STATE-006 projected unavailable or duplicate member")
-      assertThat(intent.displayId == DISPLAY and intent.spaceId == SPACE, seed, step, action, "ENV-004 projection identity missing")
-      emitted[intent.windowId] = true
+    local manager = after.manager
+    check(equal(manager.spaces[SPACE].memberIds, ids), "membership/order differs from " .. table.concat(ids, ","))
+    for id, window in pairs(manager.windows) do
+      check(pids[id] == window.application.pid, "unexpected window or changed PID: " .. id)
     end
-    local coordinator = after.coordinators[SPACE]
-    local activeIds = dependencies().registry[coordinator.activeLayoutId].memberIds(coordinator.layouts[coordinator.activeLayoutId])
-    for _, id in ipairs(activeIds) do
-      assertThat((emitted[id] ~= nil) == (available[id] == true), seed, step, action, "STATE-006 projection did not emit exactly the available active members")
+    for _, id in ipairs(ids) do check(manager.windows[id], "missing window " .. id) end
+    local previous, current = before.coordinators[SPACE], after.coordinators[SPACE]
+    for name, layout in pairs(current.layouts) do
+      local seen = {}
+      for _, group in ipairs(orders(layout)) do
+        for _, id in ipairs(group) do
+          check(pids[id] and not seen[id], name .. " retained dead or duplicate ID: " .. id)
+          seen[id] = true
+        end
+      end
+      if name == current.activeLayoutId then
+        for _, id in ipairs(ids) do check(seen[id], name .. " lost retained ID: " .. id) end
+      end
+      if name == "stack" then
+        local expected = {}
+        for _, id in ipairs(ids) do if seen[id] then expected[#expected + 1] = id end end
+        check(equal(layout.members, expected), "stack reordered admission order")
+      end
+      if event.type == "ActualFocusChanged" or event.type:match("^Focus")
+        or event.type == "WindowAbsentFromSnapshot" or event.type == "WindowVisibilityObserved" then
+        check(equal(orders(layout), orders(previous.layouts[name])), "focus/visibility changed " .. name .. " order")
+      end
     end
+    if ok and event.type == "MoveFocusedToOther" then
+      check(not equal(orders(previous.layouts.columns), orders(current.layouts.columns)), "accepted move did not move")
+    end
+
+    local old, request = desired(before), desired(after)
+    if event.type == "ActualFocusChanged" and old.pending then
+      if old.targetId == event.id then
+        check(not request.pending and manager.focus.actualWindow.id == event.id, "matching focus did not confirm")
+      else
+        check(equal(old, request) and equal(previous, current), "stale focus overwrote pending selection")
+      end
+    end
+    local frames, focus = {}, nil
+    for _, intent in ipairs(intents) do
+      local id = intent.windowId
+      check(intent.displayId == DISPLAY and intent.spaceId == SPACE, "wrong intent scope")
+      check(available(manager.windows[id]), "intent for unavailable/nonmember ID: " .. tostring(id))
+      if intent.kind == "frame" then
+        check(not frames[id], "duplicate frame for " .. id)
+        frames[id] = intent.frame
+      else
+        check(intent.kind == "focus" and not focus and request.pending and request.targetId == id
+          and request.generation > old.generation and intent.generation == request.generation,
+          "unexpected or stale focus intent")
+        focus = id
+      end
+    end
+    if request.pending and request.generation > old.generation and available(manager.windows[request.targetId]) then
+      check(focus == request.targetId, "missing focus intent for new pending target " .. request.targetId)
+    end
+    if next(frames) or event.type == "Reflow" or ok and event.type == "MoveFocusedToOther" then
+      for _, id in ipairs(ids) do
+        check((frames[id] ~= nil) == available(manager.windows[id]), "frame coverage differs for " .. id)
+      end
+    end
+    return after, frames, focus
   end
-  for _, action in ipairs({ "ready", "duplicate-ready", "destroy", "terminate", "visible-false", "visible-true", "snapshot-absent", "minimize", "restore", "hide", "unhide", "fullscreen-enter", "fullscreen-exit", "focus-known", "focus-unknown", "cycle-layout", "focus-next", "focus-previous", "group-next", "group-previous", "move", "swap", "resize", "reset", "synchronize", "noop-focus" }) do
-    assert(actionCounts[action] and actionCounts[action] > 0, "published seed did not cover action " .. action)
+  return core, send, ids
+end
+
+local ACTIONS = {
+  "WindowReady", "WindowReady", "WindowDestroyed", "ApplicationTerminated", "WindowVisibilityObserved",
+  "WindowAbsentFromSnapshot", "WindowMinimized", "WindowRestored", "ApplicationHidden", "ApplicationUnhidden",
+  "WindowEnteredNativeFullscreen", "WindowExitedNativeFullscreen", "ActualFocusChanged", "confirm", "popup",
+  "CycleLayout", "FocusNext", "FocusPrevious", "FocusLeftGroup", "FocusRightGroup", "MoveFocusedToOther",
+  "SwapGroups", "ResizeRatio", "ResetRatio", "Reflow",
+}
+local COLUMN_COMMAND = { FocusLeftGroup = true, FocusRightGroup = true, MoveFocusedToOther = true,
+  SwapGroups = true, ResizeRatio = true, ResetRatio = true }
+local WINDOW_EVENT = { WindowDestroyed = true, WindowVisibilityObserved = true, WindowAbsentFromSnapshot = true,
+  WindowMinimized = true, WindowRestored = true, WindowEnteredNativeFullscreen = true, WindowExitedNativeFullscreen = true }
+
+local function generated(seed)
+  local value = seed
+  local function random(limit)
+    value = value * 48271 % 2147483647
+    return value % limit + 1
+  end
+  local core, send, ids = sequence(seed)
+  for _ = 1, 240 do
+    local state = core:state()
+    local kind = ACTIONS[random(#ACTIONS)]
+    local id = ids[random(math.max(1, #ids))] or "w" .. random(7)
+    local pid = random(3)
+    local event = { type = kind }
+    if WINDOW_EVENT[kind] then event.id = id end
+    if kind:match("^Application") then event.pid = pid end
+    if kind == "WindowReady" then
+      event = ready(random(2) == 1 and id or "w" .. random(7), pid)
+    elseif kind == "WindowVisibilityObserved" then
+      event.visible = random(2) == 1
+    elseif kind == "ResizeRatio" then
+      event.ratio = random(2) == 1 and 0.3 or 0.7
+    elseif kind == "MoveFocusedToOther" then
+      event.memberId = state.manager.focus.actualWindow.id
+      if not available(state.manager.windows[event.memberId]) then event = { type = "Reflow" } end
+    elseif kind == "confirm" or kind == "popup" or kind == "ActualFocusChanged" then
+      if kind == "confirm" then id = desired(state).targetId elseif kind == "popup" then id = nil end
+      event = { type = "ActualFocusChanged", id = available(state.manager.windows[id]) and id or "popup" }
+    end
+    local unsupported = state.coordinators[SPACE].activeLayoutId == "stack" and COLUMN_COMMAND[event.type]
+    send(event, unsupported and "unsupported")
   end
 end
 
 return {
-  ["FOCUS-004 STACK-002: selected-member removal chooses the last source survivor"] = function()
-    local state = Stack.initialState({ "one", "two", "three" })
-    state = Stack.reduce(state, { type = "ManagedFocusObserved", memberId = "two" }, {})
-    state = Stack.reduce(state, { type = "Remove", memberId = "two" }, {})
-    assert(state.selectedId == "three", "FOCUS-004 expected last source survivor three")
-    state = Stack.initialState({ "one", "two" })
-    state = Stack.reduce(state, { type = "ManagedFocusObserved", memberId = "one" }, {})
-    state = Stack.reduce(state, { type = "Remove", memberId = "one" }, {})
-    assert(state.selectedId == "two", "FOCUS-004 expected sole source survivor two")
+  ["FOCUS-004 STACK-002: close without survivor focus history requests the last survivor"] = function()
+    for _, survivor in ipairs({ "B", "C" }) do
+      local _, send = sequence("close-" .. survivor)
+      send(ready("A", 1)); send(ready("B", 2))
+      if survivor == "C" then send(ready("C", 3)) end
+      local selected = survivor == "C" and "B" or "A"
+      -- Replace admission's pending request without confirming any survivor.
+      send({ type = "FocusTarget", windowId = selected })
+      send({ type = "ActualFocusChanged", id = selected })
+      local state, _, target = send({ type = "WindowDestroyed", id = selected })
+      assert(target == survivor and desired(state).pending and desired(state).targetId == survivor)
+    end
   end,
 
-  ["STATE-001 STATE-002 STATE-003 STATE-004 STATE-005 STATE-006 STATE-008 WIN-002 WIN-003 WIN-004 WIN-005 FOCUS-003 LAY-003 LAY-004 STACK-001 COL-004: deterministic generated pure transactions"] = function()
-    for _, seed in ipairs(SEEDS) do generated(seed) end
+  ["STATE-002 STATE-004 STATE-006 STATE-008 WIN-002 WIN-004 WIN-005 FOCUS-006: seeded Core sequences"] = function()
+    for _, seed in ipairs({ 104729, 271828, 314159, 987643 }) do generated(seed) end
+  end,
+
+  ["FOCUS-006 COL-004 COL-006: confirm, reject, refill, and normalize through Core"] = function()
+    local _, send = sequence("refill")
+    local function focus(id) return send({ type = "ActualFocusChanged", id = id }) end
+    local function columns(state, left, right)
+      assert(equal(orders(state.coordinators[SPACE].layouts.columns), { left, right }), "wrong column assignments")
+    end
+    send(ready("A", 1)); focus("A")
+    send(ready("B", 2)); focus("B")
+    send({ type = "CycleLayout" })
+    local pending, _, request = send(ready("C", 3))
+    columns(pending, { "A" }, { "B", "C" })
+    assert(request == "C" and desired(pending).pending and pending.manager.focus.actualWindow.id == "B")
+    assert(desired(focus("B")).pending)
+    assert(not desired(focus("C")).pending)
+    focus("B"); focus("A") -- Confirm the retained destination top before moving A.
+
+    send({ type = "WindowMinimized", id = "C" })
+    send({ type = "ApplicationHidden", pid = 3 })
+    local restoredWhileHidden, stillHidden = send({ type = "WindowRestored", id = "C" })
+    assert(not restoredWhileHidden.manager.windows.C.lifecycle.minimized
+      and restoredWhileHidden.manager.windows.C.lifecycle.appHidden and not stillHidden.C)
+    local move = { type = "MoveFocusedToOther", memberId = "A" }
+    local rejected = send(move, "no-eligible-replacement")
+    columns(rejected, { "A" }, { "B", "C" })
+    send({ type = "ApplicationUnhidden", pid = 3 })
+    local moved, frames, target = send(move)
+    columns(moved, { "C" }, { "A", "B" })
+    assert(target == "A" and desired(moved).pending)
+    assert(frames.C and frames.C.x == 10 and frames.A and frames.A.x == 610 and equal(frames.A, frames.B),
+      "move did not emit the refilled split")
+    focus("A")
+
+    local normalized, visible, recovery = send({ type = "WindowMinimized", id = "C" })
+    columns(normalized, { "C", "A" }, { "B" })
+    assert(normalized.manager.windows.C.lifecycle.minimized and not visible.C and not recovery)
+    assert(visible.A.x == 10 and visible.B.x == 610)
+    local restored, all = send({ type = "WindowRestored", id = "C" })
+    columns(restored, { "C", "A" }, { "B" })
+    assert(all.C and equal(all.C, all.A))
   end,
 }
