@@ -2,7 +2,7 @@ local Context = {}
 
 function Context.snapshot(hs, builtInDisplayUUID)
   assert(type(builtInDisplayUUID) == "string" and builtInDisplayUUID ~= "",
-    "10bucks Canary A requires config.builtInDisplayUUID before switching runtime")
+    "10bucks requires config.builtInDisplayUUID before switching runtime")
   local selected
   for _, screen in ipairs(hs.screen.allScreens()) do
     if screen:getUUID() == builtInDisplayUUID then selected = screen; break end

@@ -51,7 +51,7 @@ local function chord(name, value)
 end
 function Config.build(override)
   override = override or {}; assert(type(override) == "table", "10bucks config must be a table")
-  for key in pairs(override) do assert(key == "hotkeys" or key == "columnGap" or key == "builtInDisplayUUID" or key == "canaryInstrumentation" or key == "rules", "10bucks Canary A does not support config." .. tostring(key)) end
+  for key in pairs(override) do assert(key == "hotkeys" or key == "columnGap" or key == "builtInDisplayUUID" or key == "canaryInstrumentation" or key == "rules", "10bucks does not support config." .. tostring(key)) end
   local config = copy(Config.defaults)
   if override.builtInDisplayUUID ~= nil then config.builtInDisplayUUID = override.builtInDisplayUUID end
   if override.columnGap ~= nil then config.columnGap = override.columnGap end
@@ -62,7 +62,7 @@ function Config.build(override)
   assert(config.builtInDisplayUUID == nil or (type(config.builtInDisplayUUID) == "string" and config.builtInDisplayUUID ~= ""), "config.builtInDisplayUUID must be a non-empty string")
   if override.hotkeys ~= nil then
     assert(type(override.hotkeys) == "table", "hotkeys must be a table")
-    for name, binding in pairs(override.hotkeys) do assert(config.hotkeys[name] ~= nil, "10bucks Canary A does not support hotkeys." .. tostring(name)); config.hotkeys[name] = copy(binding) end
+    for name, binding in pairs(override.hotkeys) do assert(config.hotkeys[name] ~= nil, "10bucks does not support hotkeys." .. tostring(name)); config.hotkeys[name] = copy(binding) end
   end
   -- RULE-001: deliberately exact, data-only schema.
   if override.rules ~= nil then
