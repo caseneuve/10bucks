@@ -377,21 +377,24 @@ local function settleReadyRecord(record, metadata, accepted, needsRegularOwner)
   end
 end
 
-function Host:_ready(window, origin, callback, membershipSet, token)
+function Host:_ready(window, origin, callback, membershipSet, token, fullscreenTarget)
   local id = call(window, "id")
   if id == nil or (membershipSet and not membershipSet[id]) then return "rejected" end
   if token and not self:_readinessCurrent(token) then return "rejected" end
   -- A complete discovery still enumerates a conflicting same-PID app, but it
   -- cannot reuse the retained app lifetime to admit that app's windows.
-  if not self:_acceptApp(call(window, "application")) then return "rejected" end
+  if not fullscreenTarget and not self:_acceptApp(call(window, "application")) then return "rejected" end
   local retained = self.handles[id]
+  if fullscreenTarget and (id ~= fullscreenTarget.windowId or not retained or retained.lease ~= fullscreenTarget.lease) then
+    return "rejected"
+  end
   local priorFullscreen = retained and retained.knownFullscreen
   local priorOwnerToken = retained and retained.needsRegularOwner
   local spaceId, spaceType
   -- Activation membership is a discovery hint, not sole ownership on exit.
   if membershipSet and not priorOwnerToken then spaceId, spaceType = self.context.regularSpaceId, "user"
   else spaceId, spaceType = self:_owner(id) end
-  if not spaceId then return "uncertain" end
+  if not spaceId or (fullscreenTarget and (spaceType ~= "fullscreen" or spaceId ~= fullscreenTarget.spaceId)) then return "uncertain" end
   if token and not self:_readinessCurrent(token) then return "rejected" end
   local metadata = self:_metadata(window, origin, spaceId, spaceType)
   if not metadata then return "uncertain" end
@@ -402,8 +405,15 @@ function Host:_ready(window, origin, callback, membershipSet, token)
     if owner ~= spaceId or kind ~= "user" then return "uncertain" end
   end
   if token and not self:_readinessCurrent(token) then return "rejected" end
-  local record = self:_remember(window)
-  if not record then return "rejected" end
+  local record = retained
+  if fullscreenTarget then
+    -- Ownership/metadata reads can retire this lease. Confirmation must not
+    -- acquire a replacement identity for the old handle.
+    if self.handles[id] ~= retained or metadata.id ~= id or metadata.application.pid ~= retained.pid then return "rejected" end
+  else
+    record = self:_remember(window)
+    if not record then return "rejected" end
+  end
   local tabGroup, tabOwners
   if spaceType == "user" then tabGroup, tabOwners = self:_tabFacts(id, record, true) end
   if token then
@@ -889,6 +899,16 @@ function Host:probeReadiness(id, callback)
     end
   else callback(nil, nil, record and record.lease, record and record.appLease) end
   return { detach = function() end }
+end
+
+-- The handoff may outlast resize-time ownership uncertainty. Probe only this
+-- retained lease and publish readiness only for the expected fullscreen Space.
+function Host:confirmFullscreenOwner(target, spaceId)
+  local record = self.handles[target.windowId]
+  if not self.windowCallback or not record or record.lease ~= target.lease
+    or not self:current(target.windowId, target.lease, record.appLease, record.pid) then return end
+  self:_ready(record.handle, "targetedReadiness", self.windowCallback, nil, nil,
+    { windowId = target.windowId, lease = target.lease, spaceId = spaceId })
 end
 
 function Host:setContext(context)

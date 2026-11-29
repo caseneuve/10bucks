@@ -181,25 +181,17 @@ function FocusHistory.reduce(state, event)
   if event.type == "RegisterUnplaced" then
     local descriptor, pid = registerRecord(event.ready)
     local existing = state.unplaced[descriptor.windowId]
-    if not existing then
-      local nextState = copy(state)
-      nextState.unplaced[descriptor.windowId] = { target = descriptor, pid = pid,
-        minimized = event.ready.metadata.minimized == true, appHidden = event.ready.metadata.appHidden == true }
-      return nextState
-    end
-    -- A later targeted probe can confirm a new native fullscreen owner for the
-    -- same pre-existing window. Rebind focus descriptors in place without an
-    -- MRU move or a new admission decision.
     local minimized, appHidden = event.ready.metadata.minimized == true, event.ready.metadata.appHidden == true
-    if sameTarget(existing.target, descriptor) and not existing.uncertain
+    if existing and sameTarget(existing.target, descriptor) and not existing.uncertain
       and existing.minimized == minimized and existing.appHidden == appHidden then return state end
     local nextState = copy(state)
-    nextState.unplaced[descriptor.windowId].target = descriptor
-    nextState.unplaced[descriptor.windowId].uncertain = nil
-    nextState.unplaced[descriptor.windowId].minimized = minimized
-    nextState.unplaced[descriptor.windowId].appHidden = appHidden
+    local record = nextState.unplaced[descriptor.windowId] or { pid = pid }
+    record.target, record.uncertain = descriptor, nil
+    record.minimized, record.appHidden = minimized, appHidden
+    nextState.unplaced[descriptor.windowId] = record
+    -- Readiness can confirm a different owner but cannot change MRU rank.
     for _, entry in ipairs(nextState.entries) do
-      if entry.windowId == descriptor.windowId then entry.spaceId = descriptor.spaceId end
+      if entry.windowId == descriptor.windowId then entry.spaceId = descriptor.spaceId; break end
     end
     if nextState.pending and nextState.pending.windowId == descriptor.windowId then
       nextState.pending = not nextState.pending.restoreLease and descriptor or nil

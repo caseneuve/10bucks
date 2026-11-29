@@ -300,6 +300,124 @@ return {
     assert(f.focused == f.windows[2] and not ten.focusHistory:pending())
     ten:stop()
   end,
+  ["FS-002 FOCUS-005: first fullscreen readiness rebinds a placed MRU entry without observing fullscreen focus"] = function()
+    local f, ten = setup(true, true)
+    f.focused = f.windows[2]
+    f.life.callback(nil, hs.application.watcher.activated, f.windows[2]:application())
+    local before = ten.focusHistory:snapshot()
+    assert(#before == 2 and before[1].windowId == 1 and before[1].spaceId == "regular" and before[2].windowId == 2)
+    f.fullscreen = true
+    assert(ten.host:_ready(f.windows[1], "targetedReadiness", ten.host.windowCallback) == "ready")
+    assert(ten.focusHistory:unplacedTarget(1).target.spaceId == "full")
+    local history = ten.focusHistory:snapshot()
+    assert(#history == 2 and history[1].windowId == 1 and history[1].spaceId == "full" and history[2].windowId == 2,
+      "readiness must rebind the existing entry at the same rank")
+    assert(ten.core:state().manager.windows[1].placementSpaceId == "regular")
+    assert(f.focused == f.windows[2] and #f.focuses == 0)
+    f:previous()
+    assert(#f.focuses == 1 and f.focuses[1] == 1)
+    ten:stop()
+  end,
+  ["FS-002 FOCUS-005: placed fullscreen departure holds Previous without a fullscreen focus callback"] = function()
+    local f, ten = setup(true, true)
+    assert(not ten.focusHistory:unplacedTarget(1) and ten.focusHistory:snapshot()[1].windowId == 1)
+    local saved = ten.handleRegistry:target(1)
+    f.focused, f.fullscreen, f.ownerOverride = nil, true, {}
+    f.watchers[1].callback(nil, "AXWindowResized")
+    f.activeSpace, f.ownerOverride = "full", nil -- sole owner becomes knowable only after resize
+    f.contextWatcher.callback()
+    assert(ten.suspended and ten.core:state().manager.windows[1].lifecycle.nativeFullscreen)
+    assert(not ten.focusHistory:unplacedTarget(1) and ten.handleRegistry:target(1).spaceId == "regular")
+    hs.application.frontmostApplication = function() return f.windows[2]:application() end
+    local scans, ownerReads = f.scans, 0
+    local windowSpaces = hs.spaces.windowSpaces
+    hs.spaces.windowSpaces = function(id)
+      assert(id == 1, "handoff checks only the retained source")
+      ownerReads = ownerReads + 1
+      return windowSpaces(id)
+    end
+    local accepted = ten:_submitCommand({ type = "FocusManagedPrevious" })
+    assert(accepted and ten.previousHandoff, "exact placed source must be held through AX-empty departure")
+    local exact = ten.previousHandoff.source
+    assert(exact.windowId == 1 and exact.spaceId == "full" and exact.lease == saved.lease)
+    f:previous()
+    assert(ownerReads == 1, "holding or repeating Previous must not retry ownership")
+    hs.spaces.windowSpaces = windowSpaces
+    local timer = ten.previousHandoff.timer
+    assert(timer.delay == 1.5 and #f.focuses == 0 and f.scans == scans)
+    f:activateRegular()
+    assert(not ten.previousHandoff and timer.stopped and #f.focuses == 1 and f.focuses[1] == 1)
+    assert(f.scans == scans and ten.core:state().manager.windows[1].placementSpaceId == "regular")
+    ten:stop()
+  end,
+  ["FS-002 FOCUS-005 WIN-005: a source destroyed during owner confirmation is not remembered again"] = function()
+    local f, ten = setup(true, true)
+    f.focused, f.fullscreen, f.activeSpace = nil, true, "full"
+    f.watchers[1].callback(nil, "AXWindowResized")
+    f.contextWatcher.callback()
+    hs.application.frontmostApplication = function() return f.windows[2]:application() end
+    local host, destroyed, published = ten.host, false, false
+    local callback, serial = host.windowCallback, host.serial
+    host.windowCallback = function(observation)
+      if observation.kind == "ready" then published = true end
+      return callback(observation)
+    end
+    f.windows[1].isFullScreen = function()
+      destroyed = true
+      f.watchers[1].callback(nil, "AXUIElementDestroyed")
+      return true
+    end
+    assert(not ten:_submitCommand({ type = "FocusManagedPrevious" }) and destroyed)
+    assert(not host.handles[1] and host.serial == serial, "confirmation must not allocate a replacement Host lease")
+    assert(not published and not ten.handleRegistry:target(1) and not ten.focusHistory:unplacedTarget(1))
+    assert(not ten.previousHandoff and #f.focuses == 0)
+    ten:stop()
+  end,
+  ["FS-002 FOCUS-005: a placed source without exact ownership of the active fullscreen Space is not held"] = function()
+    for _, owners in ipairs({ {}, { "regular" }, { "regular", "full" }, { "other-full" } }) do
+      local f, ten = setup(true, true)
+      local spaceType = hs.spaces.spaceType
+      hs.spaces.spaceType = function(id) return id == "other-full" and "fullscreen" or spaceType(id) end
+      f.focused, f.fullscreen, f.activeSpace, f.ownerOverride = nil, true, "full", owners
+      f.watchers[1].callback(nil, "AXWindowResized")
+      f.contextWatcher.callback()
+      f.focused = f.windows[2] -- Even with a usable predecessor, don't focus it on a guessed Space.
+      f.life.callback(nil, hs.application.watcher.activated, f.windows[2]:application())
+      hs.application.frontmostApplication = function() return f.windows[2]:application() end
+      local scans = f.scans
+      local accepted, reason = ten:_submitCommand({ type = "FocusManagedPrevious" })
+      assert(not accepted and reason == "no-previous-managed-window")
+      assert(not ten.previousHandoff and #f.focuses == 0 and f.scans == scans)
+      local history = ten.focusHistory:snapshot()
+      assert(not ten.focusHistory:unplacedTarget(1) and history[1].spaceId == "regular" and history[2].windowId == 2)
+      ten:stop()
+    end
+  end,
+  ["FS-002 FOCUS-006: first fullscreen registration preserves pending focus confirmation and deadline"] = function()
+    for _, outcome in ipairs({ "confirm", "expire" }) do
+      local f, ten = setup(true, true)
+      f.focused, f.activeSpace, f.delayFocus = nil, "full", true
+      f.contextWatcher.callback()
+      assert(f:choose(1) and ten.focusHistory:pending().spaceId == "regular")
+      local deadline = ten.managedFocusTimer
+      assert(deadline and deadline.delay == 5 and #f.focuses == 1)
+      f.fullscreen = true
+      assert(ten.host:_ready(f.windows[1], "targetedReadiness", ten.host.windowCallback) == "ready")
+      assert(ten.focusHistory:pending().spaceId == "full" and ten.managedFocusTimer == deadline and not deadline.stopped)
+      if outcome == "confirm" then
+        f.focused = f.windows[1]
+        f.life.callback(nil, hs.application.watcher.activated, f.windows[1]:application())
+        assert(deadline.stopped and not f.alert)
+      else
+        f.focused = f.windows[2]
+        deadline.callback()
+        local history = ten.focusHistory:snapshot()
+        assert(f.alert and history[#history].windowId == 2, "the original deadline must reconcile a rebound request")
+      end
+      assert(not ten.focusHistory:pending() and not ten.managedFocusTimer and #f.focuses == 1)
+      ten:stop()
+    end
+  end,
   ["FOCUS-005 FS-005: previous during an AX-empty fullscreen departure waits for the receiving window"] = function()
     for _, action in ipairs({ "complete", "already-observed", "expire", "supersede" }) do
       local f, ten = setup(false, true)

@@ -441,10 +441,12 @@ function Tenbucks:_deliverEvent(event, handle)
     if readyAction ~= "manage" then return true end
     if not readyRouteAllowed() then return false end
     local owner, window = self:_coreForManagedWindow(event.id, event.resource)
+    local pending = self.focusHistory:pending()
     self.focusHistory:registerUnplaced(event)
     local entered = { type = "WindowEnteredNativeFullscreen", id = event.id, resource = event.resource }
     if owner and not window.lifecycle.nativeFullscreen then self:_submitCore(owner, entered) end
     rememberReady()
+    if pending and not self.focusHistory:pending() then self:_stopManagedFocusTimer() end
     self.actualPresentation = Bar.reduceActual(self.actualPresentation, entered)
     self:_cacheReady(event)
     self:_publishBar(); return true
@@ -513,30 +515,48 @@ function Tenbucks:_clearPreviousHandoff()
   if self.previousHandoff then self.previousHandoff.timer:stop(); self.previousHandoff = nil end
 end
 
+local function fullscreenHandoffCandidate(self, entry)
+  if not entry then return end
+  local registered = self.focusHistory:unplacedTarget(entry.windowId)
+  if registered then return registered.pid, not registered.uncertain and registered.target.spaceId end
+  local core = self.cores[entry.spaceId]
+  local window = core and core:state().manager.windows[entry.windowId]
+  -- A placed source may have only the property change, not its native owner.
+  if window and window.lifecycle.nativeFullscreen then return window.application.pid end
+end
+
 function Tenbucks:_focusManagedPrevious(creating)
   if self.previousHandoff then return true end
   if not self.focusHistory:pending() then
     local history = self.suspended and self.focusHistory:snapshot()
     local last = history and history[#history]
-    local source = last and self.focusHistory:unplacedTarget(last.windowId)
-    if last and not source and #history >= 2 then
+    local sourcePid, owner = fullscreenHandoffCandidate(self, last)
+    if not sourcePid and history and #history >= 2 then
       -- AX may already have appended the regular destination while the source
       -- Space is still active. Its predecessor is then the fullscreen origin.
       last = history[#history - 1]
-      source = self.focusHistory:unplacedTarget(last.windowId)
+      sourcePid, owner = fullscreenHandoffCandidate(self, last)
     end
     local observed = self.host:observeFocus()
-    -- During an external fullscreen handoff the browser can be frontmost
-    -- while AX still has no focused window. Do not skip the fullscreen source
-    -- or send focus into a Space animation that has yet to reach its destination.
-    if observed and source and not source.uncertain and not creating
-      and source.target.spaceId == self.context.nativeSpaceId then
+    -- The receiver can be frontmost before AX or the Space watcher settles.
+    local spaceId = self.suspended and self.context.nativeSpaceId
+    if observed and spaceId and sourcePid and not creating and (owner == nil or owner == spaceId) then
       local front = hs.application.frontmostApplication and hs.application.frontmostApplication()
       local pid = front and front:pid()
       local actual = self.actualPresentation or {}
-      if pid and pid ~= source.pid and (not actual.id or actual.applicationPid == pid) then
+      if pid and pid ~= sourcePid and (not actual.id or actual.applicationPid == pid) then
         local exact = self.handleRegistry:target(last.windowId)
-        if exact and self:_targetIsManaged(exact) then
+        if owner == nil then
+          if exact and exact.spaceId == last.spaceId and self:_targetIsManaged(exact) then
+            self.host:confirmFullscreenOwner(exact, spaceId)
+            exact = self.handleRegistry:target(last.windowId, exact.lease)
+          end
+          -- No regular-placement fallback when the fullscreen owner is unproved.
+          if not exact or exact.spaceId ~= spaceId then return false, "no-previous-managed-window" end
+        end
+        if exact and exact.spaceId == spaceId and self:_targetIsManaged(exact)
+          and self.suspended and self.context.nativeSpaceId == spaceId and not self.focusHistory:pending() then
+          if self.previousHandoff then return true end
           local handoff = { source = exact, pid = pid }
           self.previousHandoff = handoff
           handoff.timer = hs.timer.doAfter(1.5, function()
@@ -598,7 +618,9 @@ function Tenbucks:_requestManagedFocus(target, restoreLease, provisionalPid)
     if self.managedFocusTimer ~= timer then return end
     self.managedFocusTimer = nil
     local pending = self.focusHistory:pending()
-    if not self.started or not pending or pending.windowId ~= target.windowId or pending.spaceId ~= target.spaceId then return end
+    -- This timer owns the request, not its original Space descriptor. An
+    -- exact ownership change can rebind the same window without a new request.
+    if not self.started or not pending or pending.windowId ~= target.windowId then return end
     self:_withEffectBatch(function() self:_cancelManagedFocus() end)
     self.host:observeFocus() -- reconcile actual state, never retry the effect
     if hs.alert then hs.alert.show("10bucks: Window focus was not confirmed. Visit the window and try again.") end
