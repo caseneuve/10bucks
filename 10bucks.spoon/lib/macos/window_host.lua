@@ -132,15 +132,20 @@ function Host:_remember(window)
   return record
 end
 
-function Host:_owner(id)
+function Host:_soleOwner(id)
   local spaces = self.hs.spaces
   self:_record("targetedOwnershipQueries")
   local owners = spaces and moduleCall(spaces.windowSpaces, id)
-  if type(owners) ~= "table" or #owners ~= 1 then return nil end
-  local kind = moduleCall(spaces.spaceType, owners[1])
+  if type(owners) == "table" and #owners == 1 then return owners[1] end
+end
+
+function Host:_owner(id)
+  local owner = self:_soleOwner(id)
+  if not owner then return nil end
+  local kind = moduleCall(self.hs.spaces.spaceType, owner)
   -- Persistent observation routes confirmed regular ownership to its actual
   -- retained scope, never merely to the currently active context.
-  if kind == "fullscreen" or kind == "user" then return owners[1], kind end
+  if kind == "fullscreen" or kind == "user" then return owner, kind end
 end
 
 -- AXTabGroup equality, not AX labels or owner absence, identifies a group.
@@ -1379,6 +1384,35 @@ function Host:focus(window, lease, spaceId, fullscreen, fullscreenOwner, restore
   return self:observeFocus(requestedId, nil, restoredAuthority and record or nil)
 end
 
+function Host:_applyFrame(intent, current, record, window)
+  local id, frame = intent.windowId, intent.frame
+  local function authorized()
+    return (not current or current(intent)) and self.context.regularSpaceId == intent.spaceId
+      and self.handleRegistry:resolve(intent) == window
+      and self.handles[id] == record
+      and (not record or (not record.tabOwnerless and record.tabSelected ~= false
+        and self:current(id, record.lease, record.appLease, record.pid)))
+  end
+  if not authorized() then return end
+  -- Readback at synchronization boundaries detects drift even when our last write matches.
+  self:_record("frameQueries")
+  local actual = call(window, "frame")
+  local previous = self.frames[id]
+  local same = actual and actual.x == frame.x and actual.y == frame.y and actual.w == frame.w and actual.h == frame.h
+  self:_record("frameRequests")
+  if not authorized() then return end
+  if not same and (actual or not previous or previous.x ~= frame.x or previous.y ~= frame.y or previous.w ~= frame.w or previous.h ~= frame.h) then
+    -- A manual Space move (or tab switch) can leave the cached route stale.
+    -- Only validate a prospective write. The active context already identifies
+    -- the regular Space; no topology read or readiness publication is needed here.
+    if self:_soleOwner(id) ~= intent.spaceId or not authorized() then return end
+    window:setFrame(frame, 0)
+    self:_record("frameWrites")
+    if not authorized() then return end
+  end
+  self.frames[id] = { x = frame.x, y = frame.y, w = frame.w, h = frame.h }
+end
+
 function Host:execute(intents, current)
   local focusFailed = false
   for _, intent in ipairs(intents) do
@@ -1394,21 +1428,8 @@ function Host:execute(intents, current)
     if responsive and (not current or current(intent)) then
     -- Composition intents carry the committed target descriptor.
     local window = self.handleRegistry:resolve(intent)
-    if window and intent.kind == "frame" and not (record and record.tabOwnerless) then
-      -- Core emits frames only at real synchronization boundaries. Readback
-      -- there is necessary to detect manual drift, even if our last write matches.
-      self:_record("frameQueries")
-      local actual = call(window, "frame")
-      local previous = self.frames[intent.windowId]
-      local same = actual and actual.x == intent.frame.x and actual.y == intent.frame.y and actual.w == intent.frame.w and actual.h == intent.frame.h
-      self:_record("frameRequests")
-      if not current or current(intent) then
-      if not same and (actual or not previous or previous.x ~= intent.frame.x or previous.y ~= intent.frame.y or previous.w ~= intent.frame.w or previous.h ~= intent.frame.h) then
-        window:setFrame(intent.frame, 0)
-        self:_record("frameWrites")
-      end
-      self.frames[intent.windowId] = { x = intent.frame.x, y = intent.frame.y, w = intent.frame.w, h = intent.frame.h }
-      end
+    if window and intent.kind == "frame" then
+      self:_applyFrame(intent, current, record, window)
     elseif window and intent.kind == "focus" then
       local result = self:focus(window, intent.lease, intent.spaceId, false, nil, nil, nil, intent.closeRecovery)
       if result == nil then focusFailed = true end -- still apply current geometry

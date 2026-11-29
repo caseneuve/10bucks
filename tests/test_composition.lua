@@ -2199,6 +2199,27 @@ return {
       assert(ten.host == nil)
     end
   end,
+  ["WIN-006 WIN-007: source reflow defers moved geometry until destination readiness"] = function()
+    local f = fakeHs(); local ten = load(f); ten:start()
+    local source, target = ten.core, ten.handleRegistry:target(9)
+    local writes, scans = f.frames, f.scans
+    -- Manual move changes native ownership, with no callback or destination visit.
+    f.owners, f.members = { "next-space" }, {}
+    local moved = { x = 7, y = 11, w = 60, h = 40 }; f.actual = moved
+    assert(ten:_submitCommand({ type = "Reflow" }))
+    assert(f.frames == writes and f.actual == moved, "cached source route must not write a moved window")
+    assert(ten.core == source and not ten.cores["next-space"] and source:state().manager.windows[9])
+    assert(ten.handleRegistry:target(9).spaceId == target.spaceId)
+
+    f.activeSpace, f.members = "next-space", { 9 }
+    f.geometry = { x = 10, y = 0, w = 200, h = 100 }
+    f.contextWatcher.callback()
+    assert(not source:state().manager.windows[9] and ten.core:state().manager.windows[9])
+    local destination = ten.handleRegistry:target(9)
+    assert(destination.spaceId == "next-space" and destination.lease == target.lease)
+    assert(f.frames == writes + 1 and f.actual.x == 10 and f.actual.w == 200 and f.scans == scans)
+    ten:stop()
+  end,
   ["regular Spaces retain independent Core state across A-to-B-to-A activation"] = function()
     local f = fakeHs(); local ten = load(f); ten:start()
     local firstCore, oldWindowWatcher, oldSpaceWatcher = ten.core, f.windowWatcher.callback, f.contextWatcher.callback

@@ -1124,11 +1124,50 @@ return {
   ["PERF-003 WIN-007: synchronization reads actual frames and corrects drift without redundant writes"] = function()
     local f = fake(); local host, record = effectFixture(f)
     local intent = { kind = "frame", windowId = 9, spaceId = 9, lease = record.lease, frame = { x = 0, y = 0, w = 10, h = 10 } }
-    host:execute({ intent }); assert(f.frameReads == 1 and not f.writes)
+    local owners, typeQueries = f.ownerQueries, 0
+    f.hs.spaces.spaceType = function() typeQueries = typeQueries + 1; return "user" end
+    host:execute({ intent }); assert(f.frameReads == 1 and not f.writes and f.ownerQueries == owners)
     f.actual = { x = 3, y = 0, w = 10, h = 10 }
-    host:execute({ intent }); assert(f.frameReads == 2 and f.writes == 1)
-    host:execute({ intent }); assert(f.frameReads == 3 and f.writes == 1)
+    host:execute({ intent }); assert(f.frameReads == 2 and f.writes == 1 and f.ownerQueries == owners + 1)
+    host:execute({ intent }); assert(f.frameReads == 3 and f.writes == 1 and f.ownerQueries == owners + 1)
+    assert(typeQueries == 0, "frame gate must reuse regular context")
     host:stop()
+  end,
+  ["WIN-002 WIN-006: uncertain owners and inactive tabs defer frame writes without retirement"] = function()
+    local f = fake(); local host, record, registry = effectFixture(f)
+    local batch = { { kind = "frame", windowId = 9, spaceId = 9, lease = record.lease,
+      frame = { x = 8, y = 8, w = 20, h = 20 } } }
+    for _, owners in ipairs({ false, {}, { 9, 11 } }) do
+      f.owners = owners or nil
+      host:execute(batch)
+      assert(not f.writes and not host.frames[9] and host.handles[9] == record and registry:matches(9, record.lease))
+    end
+    local owners = f.ownerQueries
+    f.owners, record.tabOwnerless = { 9 }, true
+    host:execute(batch)
+    record.tabOwnerless, record.tabSelected = false, false
+    host:execute(batch)
+    assert(not f.writes and f.ownerQueries == owners)
+    record.tabSelected = true
+    host:execute(batch)
+    assert(f.writes == 1 and f.ownerQueries == owners + 1)
+    host:stop()
+  end,
+  ["WIN-006 STATE-002: ownership read cannot authorize a superseded frame, lease, or route"] = function()
+    for _, invalidate in ipairs({ "projection", "lease", "route" }) do
+      local f = fake(); local host, record, registry = effectFixture(f)
+      local current = true
+      f.hs.spaces.windowSpaces = function()
+        if invalidate == "projection" then current = false
+        elseif invalidate == "lease" then host:releaseWindow(9, record.lease)
+        else registry:remember(9, 11, record.handle, record.pid, record.lease, record.appLease) end
+        return { 9 }
+      end
+      host:execute({ { kind = "frame", windowId = 9, spaceId = 9, lease = record.lease,
+        frame = { x = 8, y = 8, w = 20, h = 20 } } }, function() return current end)
+      assert(f.frameReads == 1 and not f.writes and not host.frames[9])
+      host:stop()
+    end
   end,
   ["FOCUS-004 COL-005: failed focus does not discard the surviving column's geometry"] = function()
     local f = fake(); local host, record = effectFixture(f)
