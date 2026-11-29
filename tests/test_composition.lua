@@ -491,10 +491,6 @@ return {
     ready.spaceId = "space"; ten:_submitEvent(ready, handle)
     assert(#ui.rows == 2 and ui.rows[2].windowId == 10)
     assert(ten:_chooseWindow(second)) -- Old row's resource resolves its current route.
-    ready.spaceId = "next-space"; ten:_submitEvent(ready, handle)
-    ten:_retireSpace("next-space")
-    local focuses = f.focuses
-    assert(not ten:_chooseWindow(second) and f.focuses == focuses and #ui.rows == 2)
     ten:stop()
   end,
   ["LIFE-004 PERF-001: native image preparation retries failures and loads once without creating workers"] = function()
@@ -955,6 +951,9 @@ return {
       assert(full.window and full.window.placementSpaceId == nil, 'removed source must invalidate saved placement')
       assert(ten.handleRegistry:target(9).lease == lease and ten.host.handles[9] and ten.windows:handleForId(9) == f.window)
       assert(ten:_targetIsManaged({ windowId = 9, spaceId = 'full' }))
+      local ui = chooserUI()
+      assert(ten:_submitCommand({ type = 'OpenWindowChooser' }))
+      assert(#ui.rows == 1 and ui.rows[1].windowId == 9 and ui.rows[1].lease == lease)
       history = ten.focusHistory:snapshot()
       assert(#history == 1 and history[1].windowId == 9 and history[1].spaceId == 'full', 'removal corrupted confirmed fullscreen history')
       if outcome == 'exit' then
@@ -1059,6 +1058,48 @@ return {
       assert(not ten.handleRegistry:target(9) and not ten.core:state().manager.windows[9])
       ten:stop()
     end
+  end,
+  ["SPACE-006 CHOOSE-001 CHOOSE-002 CHOOSE-003: removed regular route is hidden until destination readiness"] = function()
+    local f, ten = workspaceSetup(); local ui = chooserUI()
+    local ownerReads = 0
+    hs.spaces.windowSpaces = function() ownerReads = ownerReads + 1; return f.owners end
+    local function open()
+      local owners, scans, focusReads = ownerReads, f.scans, f.focusedWindowQueries
+      assert(ten:_submitCommand({ type = 'OpenWindowChooser' }) and ui.visible)
+      assert(ownerReads == owners and f.scans == scans and f.focusedWindowQueries == focusReads,
+        'chooser open must not read native ownership, inventory or focus')
+    end
+
+    open(); assert(#ui.rows == 1 and ui.rows[1].windowId == 9)
+    local choice = ui.rows[1]
+    f:activate('next-space')
+    assert(ten:_submitEvent({ type = 'WindowReady', id = 10, title = 'Peer', displayId = 'built-in',
+      spaceId = 'third-space', application = { pid = 8 }, resource = 100 }, {}))
+    assert(#ui.rows == 2 and ui.rows[1].windowId == 9 and ui.rows[2].windowId == 10)
+    local cache = ten.chooserRows
+
+    f.topology = { { ManagedSpaceID = 'next-space', type = 0 }, { ManagedSpaceID = 'third-space', type = 0 } }
+    f.dockObserver.notification(nil, nil, 'AXUIElementDestroyed')
+    assert(not ten.cores.space and ten.handleRegistry:target(9, choice.lease).spaceId == 'space')
+    local focuses = f.focuses
+    local accepted, reason = ten:_chooseWindow(choice)
+    assert(not accepted and reason == 'stale-chooser-target' and f.focuses == focuses,
+      'selection must reject the removed route without focusing')
+    local liveRows = ui.rows
+    local peerCore = ten.cores['third-space']
+    peerCore.state = function() error('chooser must not copy Core state') end
+    ten.focusHistory.unplacedTarget = function() error('chooser must not copy unplaced records') end
+    ui:hide(); open()
+    peerCore.state, ten.focusHistory.unplacedTarget = nil, nil
+    assert(#ui.rows == 1 and ui.rows[1].windowId == 10, 'chooser offered a row the selection gate rejects')
+    assert(#liveRows == 1 and liveRows[1].windowId == 10, 'open chooser must refresh on retirement')
+    assert(ten.chooserRows == cache and cache[1].windowId == 9 and cache[1].lease == choice.lease)
+
+    f.owners, f.members = { 'next-space' }, { 9 }
+    ten.host:_ready(f.window, 'targetedReadiness', ten.host.windowCallback)
+    assert(#ui.rows == 2 and ui.rows[1].windowId == 9 and ui.rows[1].lease == choice.lease
+      and ui.rows[2].windowId == 10, 'confirmed destination must recover original admission rank')
+    ten:stop()
   end,
   ["SPACE-006 WIN-005: destruction after removed scope clears orphan without recreating Core"] = function()
     local f, ten = workspaceSetup(); local death = f.windowWatcher.callback
@@ -1261,6 +1302,48 @@ return {
       ten:stop()
     end
   end,
+  ["SPACE-006 CHOOSE-001 CHOOSE-003: provisional routes require a surviving regular Core"] = function()
+    local f = fakeHs(); local ui = chooserUI()
+    f.activeSpace = 'next-space'
+    f.topology = { { ManagedSpaceID = 'space', type = 0 }, { ManagedSpaceID = 'next-space', type = 0 },
+      { ManagedSpaceID = 'third-space', type = 0 } }
+    hs.spaces.windowsForSpace = function(space) return space == 'space' and { 9 } or {} end
+    f.window.isMinimized = function() return true end
+    f.window.subrole = function() return 'AXDialog' end
+    local restores = 0
+    local worker = validityFake().create()
+    worker.unminimize = function() restores = restores + 1; return true end
+    worker.cancelRestore = function() end
+    local ten = load(f)
+    ten.nativeValidity = { create = function() return worker end }
+    ten:start()
+    assert(ten.cores.space and not ten.cores.space:state().manager.windows[9], 'inactive provisional owner must get a lazy Core')
+    assert(not ten.cores['third-space'])
+    assert(ten:_submitEvent({ type = 'WindowReady', decision = { action = 'provisional' }, id = 10,
+      title = 'Peer', spaceId = 'third-space', application = { pid = 8 }, resource = 100 }, {}))
+    assert(ten:_submitCommand({ type = 'OpenWindowChooser' }))
+    assert(#ui.rows == 2 and ui.rows[1].provisional and ui.rows[2].provisional)
+    local stale, peer, cache = ui.rows[1], ui.rows[2], ten.chooserRows
+
+    f.topology = { { ManagedSpaceID = 'next-space', type = 0 }, { ManagedSpaceID = 'third-space', type = 0 } }
+    f.dockObserver.notification(nil, nil, 'AXUIElementDestroyed')
+    assert(not ten.cores.space and ten.cores['third-space'] and ten.chooserRows == cache)
+    assert(ten.handleRegistry:target(9, stale.lease).spaceId == 'space')
+    local ownerReads = 0
+    hs.spaces.windowSpaces = function() ownerReads = ownerReads + 1; return f.owners end
+    -- Native ownership already moved, but cached readiness has not caught up.
+    f.owners = { 'next-space' }
+    local accepted, reason = ten:_chooseWindow(stale)
+    assert(not accepted and reason == 'stale-chooser-target' and restores == 0 and ownerReads == 0
+      and not ten.focusHistory:pending(), 'removed provisional route must reject before restoration')
+    assert(#ui.rows == 1 and ui.rows[1].windowId == peer.windowId, 'surviving provisional row must stay visible')
+
+    ten.host:_ready(f.window, 'targetedReadiness', ten.host.windowCallback)
+    assert(#ui.rows == 2 and ui.rows[1].windowId == stale.windowId and ui.rows[1].lease == stale.lease
+      and ui.rows[1].provisional and ui.rows[2].windowId == peer.windowId)
+    assert(ten:_chooseWindow(ui.rows[1]) and restores == 1, 'same lease is selectable after confirmed regular readiness')
+    ten:stop()
+  end,
   ["CHOOSE-001 LIFE-001 DISC-002: provisional minimized rows restore exact identity and classify independently"] = function()
     for _, outcome in ipairs({ "ordinary", "dialog", "dialog-excluded", "superseded", "destroyed", "uncertain" }) do
       local f = fakeHs()
@@ -1283,10 +1366,10 @@ return {
       ten.nativeValidity = { create = function() return worker end }
       ten:start()
       ten.windows:discover(true) -- duplicate delivery must not introduce a second row or request
-      local Chooser = require("lib.window_chooser")
-      local rows = Chooser.filter(ten.chooserRows, "")
-      assert(#rows == 1 and rows[1].provisional and rows[1].subText == "App · Minimized")
-      local choice = rows[1]
+      local ui = chooserUI()
+      assert(ten:_submitCommand({ type = "OpenWindowChooser" }))
+      assert(#ui.rows == 1 and ui.rows[1].provisional and ui.rows[1].subText == "App · Minimized")
+      local choice = ui.rows[1]
       local route = ten.handleRegistry:target(9, choice.lease)
       assert(route.spaceId == "space" and not ten.cores.space:state().manager.windows[9])
       assert(not ten.windows:handleForId(9) and f.frames == 0 and f.focuses == 0 and restores == 0)

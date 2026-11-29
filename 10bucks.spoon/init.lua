@@ -252,12 +252,11 @@ function Tenbucks:_coreForSpace(spaceId)
 end
 
 function Tenbucks:_targetIsManaged(target)
-  local core = target and self.cores and self.cores[target.spaceId]
-  local window = core and core:state().manager.windows[target.windowId]
-  local unplaced = target and self.focusHistory:unplacedTarget(target.windowId)
-  local managed = (window and window.placementSpaceId == target.spaceId)
-    or (unplaced and unplaced.target.spaceId == target.spaceId)
-  return managed == true and not (unplaced and unplaced.uncertain) and self.handleRegistry:resolve(target) ~= nil
+  if not target then return false end
+  local core = self.cores and self.cores[target.spaceId]
+  local owner, uncertain = self.focusHistory:unplacedOwner(target.windowId)
+  return not uncertain and (owner == target.spaceId or (core ~= nil and core:hasPlacedWindow(target.windowId)))
+    and self.handleRegistry:resolve(target) ~= nil
 end
 
 -- A managed focus callback can arrive before the host's Space watcher. Route
@@ -639,7 +638,7 @@ function Tenbucks:_restoreProvisional(target, row)
   local timer = self:_requestManagedFocus(target, target.lease, row.pid)
   local function authorized()
     return self.managedFocusTimer == timer and self:_provisionalRow(target) ~= nil
-      and self.handleRegistry:resolve(target) == handle
+      and self:_chooserRoute(row) ~= nil and self.handleRegistry:resolve(target) == handle
   end
   local function eligible(metadata)
     local event = Rules.ready(metadata)
@@ -707,23 +706,28 @@ function Tenbucks:_focusManagedTarget(target)
   return true
 end
 
-function Tenbucks:_chooserTabVisible(target)
-  local core = target and self.cores[target.spaceId]
-  return not core or core:chooserTabVisible(target.windowId)
+function Tenbucks:_chooserRoute(row)
+  if type(row.lease) ~= "number" and type(row.lease) ~= "string" then return nil end
+  local target = self.handleRegistry:target(row.windowId, row.lease)
+  if not target then return nil end
+  local core = self.cores[target.spaceId]
+  if row.provisional then
+    -- Provisional admission creates a regular Core even for an inactive owner;
+    -- topology retirement drops that Core without discarding the row or lease.
+    if not core then return nil end
+  elseif not self:_targetIsManaged(target) then return nil end
+  if not core or core:chooserTabVisible(target.windowId) then return target end
 end
 
 function Tenbucks:_chooseWindow(choice)
-  if not self.started or (type(choice.lease) ~= "number" and type(choice.lease) ~= "string") then
-    return false, "stale-chooser-target"
-  end
-  local target = self.handleRegistry:target(choice.windowId, choice.lease)
+  local target = self.started and self:_chooserRoute(choice)
+  if not target then return false, "stale-chooser-target" end
   if choice.provisional then
-    local row = target and self:_provisionalRow(target)
+    local row = self:_provisionalRow(target)
     if not row or not self.host then return false, "stale-chooser-target" end
     if self.workspace and self.workspace:state().switch.inFlight then return false, "desktop-switch-pending" end
     return self:_withEffectBatch(function() return self:_restoreProvisional(target, row) end)
   end
-  if not target or not self:_chooserTabVisible(target) or not self:_targetIsManaged(target) then return false, "stale-chooser-target" end
   local core, window = self:_coreForManagedWindow(target.windowId, target.lease)
   local unplaced = self.focusHistory:unplacedTarget(target.windowId)
   if not window and not unplaced then return false, "stale-chooser-target" end
@@ -745,7 +749,7 @@ function Tenbucks:_submitCommand(command)
       self.windowChooser = NativeChooser.new(hs, function(query)
         local rows = {}
         for _, row in ipairs(self.chooserRows) do
-          if self:_chooserTabVisible(self.handleRegistry:target(row.windowId, row.lease)) then rows[#rows + 1] = row end
+          if self:_chooserRoute(row) then rows[#rows + 1] = row end
         end
         return WindowChooser.filter(rows, query)
       end,
@@ -886,6 +890,7 @@ function Tenbucks:_retireSpace(spaceId)
   self:_submitCore(core, { type = "FocusRequestCancelled", spaceId = spaceId })
   self.cores[spaceId] = nil
   if self.core == core then self.core = nil end
+  if self.windowChooser then self.windowChooser:refresh() end
 end
 
 function Tenbucks:_beginContext(context)

@@ -296,6 +296,12 @@ function FocusHistory:unplacedTarget(windowId)
   return copy(record)
 end
 
+-- Route checks need only primitive ownership facts, not the saved window.
+function FocusHistory:unplacedOwner(windowId)
+  local record = self.committed.unplaced[windowId]
+  if record then return record.target.spaceId, record.uncertain end
+end
+
 function FocusHistory:unplacedTargets()
   local targets = {}
   for _, record in pairs(self.committed.unplaced) do

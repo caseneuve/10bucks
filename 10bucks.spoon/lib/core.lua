@@ -450,7 +450,12 @@ function Core:status()
   return Coordinator.status(coordinator, layout.availableMembers, layout, self.dependencies), coordinator.activeLayoutId
 end
 
--- Read one committed row without copying the whole layout on every keystroke.
+-- Read committed membership without copying the whole layout.
+function Core:hasPlacedWindow(id)
+  local window = self.runtime.committedState.manager.windows[id]
+  return window ~= nil and window.placementSpaceId == self.spaceId
+end
+
 function Core:chooserTabVisible(id)
   local window = self.runtime.committedState.manager.windows[id]
   if not window then return true end
