@@ -431,12 +431,22 @@ return {
       assert(ten.focusHistory:pending().restoreLease == choice.lease and ten.focusHistory:snapshot()[2].windowId == 10)
       ten:_submitEvent({ type = 'WindowRestored', id = 9, resource = 100 })
       assert(f.focuses == focuses and ten.focusHistory:pending().restoreLease == choice.lease)
+      local restoreTimer = ten.managedFocusTimer
       minimized = false
       f.windowWatcher.callback(nil, 'AXWindowDeminiaturized')
+      assert(ten.managedFocusTimer == restoreTimer and not restoreTimer.stopped)
       local state = ten.core:state()
       assert(f.focuses == focuses + 1 and not state.manager.windows[9].lifecycle.minimized
         and state.manager.windows[10].lifecycle.minimized)
       assert(ten.focusHistory:pending().windowId == 9 and ten.focusHistory:snapshot()[2].windowId == 10)
+      if viaPrevious then
+        assert(ten:_submitCommand({ type = 'FocusTarget', windowId = 9 }))
+        local localTimer = ten.managedFocusTimer
+        assert(restoreTimer.stopped and localTimer and localTimer ~= restoreTimer)
+        local queries = f.focusedWindowQueries
+        restoreTimer.callback() -- simulate an already queued expiration
+        assert(ten.managedFocusTimer == localTimer and f.focusedWindowQueries == queries and not ui.rejection)
+      end
       f.focusedWindow = f.window; ten.host:observeFocus()
       assert(not ten.focusHistory:pending() and ten.focusHistory:snapshot()[2].windowId == 9)
       local order = ten.core:state().coordinators.space.layouts.stack.members
@@ -1483,27 +1493,110 @@ return {
     f.actual = { x = 7, y = 0, w = 100, h = 80 }; ten.core:submit({ type = "Reflow" }); assert(f.frames == 2)
     ten:stop()
   end,
+  ["FOCUS-006 CMD-005: missing local confirmation expires and reconciles unrelated actual focus"] = function()
+    local f, ten = workspaceSetup(); local ui = chooserUI()
+    local peer = {}; for key, value in pairs(f.window) do peer[key] = value end
+    peer.id = function() return 10 end
+    peer.newWatcher = function() return { start = function() end, stop = function() end } end
+    peer.focus = function() f.focusedWindow = peer end
+    peer.setFrame = function() end
+    local windowElement = hs.axuielement.windowElement
+    hs.axuielement.windowElement = function(w) return windowElement(w == peer and f.window or w) end
+    f.appWatcher.callback(peer, "AXWindowCreated") -- admission confirms synchronously
+    assert(not ten.focusHistory:pending() and ten.focusHistory:snapshot()[1].windowId == 10)
+    f.focusedWindow = f.window; f.appWatcher.callback(f.window, "AXFocusedWindowChanged")
+    assert(ten.focusHistory:snapshot()[2].windowId == 9)
+
+    f.focusedWindow = nil
+    assert(ten:_submitCommand({ type = "FocusTarget", windowId = 9 }))
+    local deadline = ten.managedFocusTimer
+    assert(ten.focusHistory:pending().windowId == 9)
+    f.focusedWindow = peer; f.appWatcher.callback(peer, "AXFocusedWindowChanged")
+    assert(ten.actualPresentation.id == 10 and ten.focusHistory:snapshot()[2].windowId == 9)
+    assert(ten.core:state().manager.focus.desiredBySpace.space.pending)
+    local queries, writes = f.focusedWindowQueries, f.focuses
+    assert(f:fire(5) == deadline)
+    local state = ten.core:state()
+    assert(not state.manager.focus.desiredBySpace.space.pending and not ten.focusHistory:pending())
+    assert(state.manager.focus.actualWindow.id == 10 and state.coordinators.space.layouts.stack.selectedId == 10)
+    assert(ten.focusHistory:snapshot()[2].windowId == 10)
+    assert(f.focusedWindowQueries == queries + 1 and f.focuses == writes and ui.rejection:find("not confirmed", 1, true))
+    deadline.callback()
+    assert(f.focusedWindowQueries == queries + 1 and f.focuses == writes)
+    ten:stop()
+  end,
+  ["FOCUS-006 CMD-005: same-window local and chooser generations supersede old deadlines"] = function()
+    local f, ten = workspaceSetup(); local ui = chooserUI()
+    local function request() assert(ten:_submitCommand({ type = "FocusNext" })) end
+    request()
+    local first = assert(ten.managedFocusTimer)
+    request()
+    local second = assert(ten.managedFocusTimer)
+    assert(first ~= second and first.stopped and not second.stopped)
+    assert(ten:_submitCommand({ type = "OpenWindowChooser" }))
+    local before = #f.timers
+    assert(ten:_chooseWindow(ui.rows[1]))
+    local chooser = assert(ten.managedFocusTimer)
+    assert(second.stopped and chooser ~= second and #f.timers == before + 1, "chooser Core effect must keep its original deadline")
+    request()
+    local last = assert(ten.managedFocusTimer)
+    assert(chooser.stopped and last ~= chooser and not last.stopped)
+    local queries = f.focusedWindowQueries
+    first.callback(); second.callback(); chooser.callback()
+    assert(ten.managedFocusTimer == last and ten.focusHistory:pending().windowId == 9 and not ui.rejection)
+    assert(ten.core:state().manager.focus.desiredBySpace.space.pending and f.focusedWindowQueries == queries and f.focuses == 4)
+    assert(f:fire(5) == last and not ten.focusHistory:pending() and f.focuses == 4)
+    before = #f.timers
+    ten:_withEffectBatch(function()
+      assert(ten:_chooseWindow(ui.rows[1]))
+      request() -- supersedes the chooser before either effect flushes
+    end)
+    assert(#f.timers == before + 1 and f.focuses == 5 and ten.focusHistory:pending().windowId == 9)
+    ten:stop()
+  end,
+  ["FOCUS-006 CMD-005: failed reentrant focus cannot cancel a newer Core generation"] = function()
+    local f, ten = workspaceSetup()
+    local function request() return ten:_submitCommand({ type = "FocusNext" }) end
+    local first
+    f.window.focus = function()
+      f.focuses = f.focuses + 1
+      if f.focuses == 1 then
+        first = ten.managedFocusTimer
+        assert(request())
+        return false
+      end
+    end
+    local accepted, reason = request()
+    assert(not accepted and reason == "managed-focus-failed")
+    assert(f.focuses == 2 and ten.focusHistory:pending().windowId == 9)
+    assert(first.stopped and f:fire(5) ~= first and not ten.focusHistory:pending())
+    ten:stop()
+  end,
   ["POC-009 FOCUS-006: no-callback unchanged focus confirms through one targeted read"] = function()
-    local f = fakeHs(); local ten = load(f); ten:start()
+    local f, ten = workspaceSetup()
     focus(ten, 9)
     local scans, queries = f.scans, f.focusedWindowQueries
     f.focusedWindow = f.window
     ten.core:submit({ type = "FocusNext" })
     local desired = ten.core:state().manager.focus.desiredBySpace.space
     assert(f.focuses == 1 and f.focusedWindowQueries == queries + 1 and f.scans == scans)
-    assert(desired.targetId == 9 and not desired.pending)
+    assert(desired.targetId == 9 and not desired.pending and not ten.managedFocusTimer)
     ten:stop()
   end,
   ["POC-009 FOCUS-006: nonmatching read awaits a later ordinary focus callback"] = function()
-    local f = fakeHs(); local ten = load(f); ten:start()
-    focus(ten, 9)
+    local f, ten = workspaceSetup(); local ui = chooserUI()
     local scans, queries = f.scans, f.focusedWindowQueries
     f.focusedWindow = { id = function() return 10 end }
-    ten.core:submit({ type = "FocusNext" })
+    assert(ten:_submitCommand({ type = "FocusNext" }))
     assert(f.focuses == 1 and f.focusedWindowQueries == queries + 1 and f.scans == scans)
     assert(ten.core:state().manager.focus.desiredBySpace.space.pending)
-    focus(ten, 9)
+    local timer = assert(ten.managedFocusTimer)
+    f.focusedWindow = f.window; f.appWatcher.callback(f.window, "AXFocusedWindowChanged")
+    assert(timer.stopped and not ten.managedFocusTimer and not ten.focusHistory:pending())
     assert(not ten.core:state().manager.focus.desiredBySpace.space.pending)
+    queries = f.focusedWindowQueries
+    timer.callback()
+    assert(f.focusedWindowQueries == queries and f.focuses == 1 and not ui.rejection)
     ten:stop()
   end,
   ["FOCUS-001 FOCUS-006: bootstrap samples actual managed focus after readiness without requesting focus"] = function()

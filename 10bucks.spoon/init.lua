@@ -145,11 +145,7 @@ function Tenbucks:_flushCoreIntents(entries)
       for _, intent in ipairs(self:_scopedIntents(entry.intents, entry.core)) do
         if intent.kind == "focus" then
           local target = { windowId = intent.windowId, spaceId = intent.spaceId }
-          local pending = self.focusHistory:pending()
-          if self:_targetIsManaged(target) and (not pending or pending.windowId ~= target.windowId or pending.spaceId ~= target.spaceId) then
-            self:_stopManagedFocusTimer()
-            self.focusHistory:request(target)
-          end
+          if self:_targetIsManaged(target) then self:_requestManagedFocus(target) end
         end
       end
     end
@@ -158,17 +154,27 @@ function Tenbucks:_flushCoreIntents(entries)
   for _, entry in ipairs(entries) do
     if self:_entryCanExecute(entry) then
       self:_publishBar()
-      local executed = self.host:execute(self.windows, self:_scopedIntents(entry.intents, entry.core), function(intent)
+      local attemptedFocus, timer = nil, self.managedFocusTimer
+      local function current(intent)
         if not self:_entryCanExecute(entry) then return false end
         if intent.kind == "focus" then
           local desired = entry.core:state().manager.focus.desiredBySpace[entry.core.spaceId]
           local pending = self.focusHistory:pending()
-          return desired.pending and desired.targetId == intent.windowId and desired.generation == intent.generation
+          return timer and self.managedFocusTimer == timer and desired.pending and desired.targetId == intent.windowId and desired.generation == intent.generation
             and pending and pending.windowId == intent.windowId and pending.spaceId == intent.spaceId
         end
         return intent.kind ~= "frame" or entry.core:frameIsCurrent(intent)
+      end
+      local executed = self.host:execute(self.windows, self:_scopedIntents(entry.intents, entry.core), function(intent)
+        if not current(intent) then return false end
+        if intent.kind == "focus" then attemptedFocus = intent end
+        return true
       end)
-      if executed == false then self:_cancelManagedFocus(); success = false end
+      if executed == false then
+        -- A native callback may already have committed a newer request.
+        if attemptedFocus and current(attemptedFocus) then self:_cancelManagedFocus() end
+        success = false
+      end
     end
   end
   return success
@@ -645,7 +651,10 @@ function Tenbucks:_focusManagedTarget(target)
       if not accepted then return false, failure end
     end
   end
-  local timer = self:_requestManagedFocus(target, restoring and target.lease or nil)
+  local viaCore = not restoring and targetCore and targetCore == self.core and not self.suspended
+    and target.spaceId == targetCore.spaceId and not window.lifecycle.nativeFullscreen
+  local timer
+  if not viaCore then timer = self:_requestManagedFocus(target, restoring and target.lease or nil) end
   local handle = self.handleRegistry:resolve(target)
   if not handle then self:_cancelManagedFocus(); return false, "stale-chooser-target" end
   if restoring then
@@ -657,8 +666,7 @@ function Tenbucks:_focusManagedTarget(target)
   if targetCore then
     local accepted, failure = targetCore:submit({ type = "FocusTarget", windowId = target.windowId })
     if not accepted then self:_cancelManagedFocus(); return false, failure end
-    if targetCore == self.core and not self.suspended and target.spaceId == targetCore.spaceId
-      and not window.lifecycle.nativeFullscreen then return true end
+    if viaCore then return true end -- the Core intent owns the deadline
   end
   -- Use the same targeted post-effect confirmation path as Core focus intents;
   -- hs.window:focus() may not emit an unchanged-focus AX callback.
