@@ -1819,6 +1819,48 @@ return {
     assert(f.focusedWindowQueries == queries + 1 and f.focuses == focuses)
     ten:stop()
   end,
+  ["BAR-006: battery reads only at startup and on the existing clock ticks"] = function()
+    local f = fakeHs()
+    local reads, value, deadline, minute = 0, 100
+    hs.battery = { percentage = function()
+      reads = reads + 1
+      if value == false then error("empty power-source list") end
+      return value
+    end }
+    local after, every = hs.timer.doAfter, hs.timer.doEvery
+    hs.timer.doAfter = function(delay, callback)
+      if delay == 59 then deadline = callback end
+      return after(delay, callback)
+    end
+    hs.timer.doEvery = function(delay, callback)
+      assert(delay == 60 and not minute)
+      minute = callback
+      return every(delay, callback)
+    end
+    local ten = load(f):start()
+    local clock = os.date("%a, %d %b, %H:%M", 1)
+    local function text()
+      local elements = f.canvas.elements
+      return (elements[6] and elements[6].text or "") .. elements[5].text
+    end
+    assert(reads == 1 and text() == "100% · " .. clock and deadline and not minute)
+    value = 46.6
+    focus(ten, 9)
+    f.appearance.callback()
+    assert(reads == 1 and text() == "100% · " .. clock)
+    deadline()
+    assert(reads == 2 and text() == "47% · " .. clock and minute)
+    value = nil
+    minute()
+    assert(reads == 3 and text() == clock)
+    value = 0
+    minute()
+    assert(reads == 4 and text() == "0% · " .. clock)
+    value = false
+    minute()
+    assert(reads == 5 and text() == clock)
+    ten:stop()
+  end,
   ["BAR-006 STATE-002: committed command feedback publishes before native focus execution"] = function()
     local f = fakeHs(); local ten = load(f); ten:start(); focus(ten, 9)
     local observed

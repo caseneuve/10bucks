@@ -340,7 +340,7 @@ The macOS menu bar is configured to auto-hide. Pointer entry into the custom top
 
 ### BAR-003 — Content
 
-The bar shows active layout, regular desktop positions, actual focused window title/application, available position/count in the current managed stack, and date/time.
+The bar shows active layout, regular desktop positions, actual focused window title/application, available position/count in the current managed stack, date/time, and battery percentage when available.
 
 ### BAR-004 — Actual focus title
 
@@ -352,7 +352,7 @@ Position/count includes only currently available members accessible via `j`/`k`.
 
 ### BAR-006 — Event-driven updates
 
-Focus/title, reducer state, Space, appearance, and screen events drive updates. Clock updates use a minute-boundary timer. There is no permanent 150 ms full bar refresh.
+Focus/title, reducer state, Space, appearance, and screen events drive updates. Clock updates use a minute-boundary timer. Sample battery percentage once at bar startup and on those same clock ticks only; other updates reuse the cached reading. Display usable readings rounded to a whole percentage beside the clock, with a battery icon immediately before the percentage. Fill the icon interior proportionally to the raw reading (empty at 0%, full at 100%). Strictly below a raw 10%, use the theme’s warning red for both icon and percentage and cap the displayed number at 9%. Separate the battery block from the date with ` · `; the dot and date retain the normal text color. Omit the entire block and separator for unavailable or invalid readings and keep the clock right-aligned in the same position. No charging indicator or battery watcher. There is no permanent 150 ms full bar refresh.
 
 ### BAR-007 — Theme
 

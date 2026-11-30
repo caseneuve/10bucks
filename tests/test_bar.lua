@@ -30,6 +30,59 @@ return {
       end
     end
   end,
+  ["BAR-006 BAR-008: battery icon precedes usable percentages without shifting the clock"] = function()
+    local view = { frame = { x = 0, y = 0, w = 400, h = 32 }, regularPositions = {}, count = 0, timestamp = 0 }
+    local baseline = Bar.format(view).elements
+    local plain = baseline[5]
+    assert(#baseline == 5)
+    for _, value in ipairs({ -1, 101, "50", math.huge, 0/0 }) do
+      view.batteryPercentage = value
+      local elements = Bar.format(view).elements
+      assert(#elements == 5 and elements[5].text == plain.text and elements[5].frame.x == plain.frame.x)
+    end
+    local lowColors = {}
+    for _, dark in ipairs({ false, true }) do
+      view.dark = dark
+      for _, case in ipairs({ { 0, 0 }, { 9.9, 9 }, { 10, 10 }, { 50.5, 51 }, { 79, 79 }, { 100, 100 } }) do
+        local raw, displayed = case[1], case[2]
+        view.batteryPercentage = raw
+        local elements = Bar.format(view).elements
+        local title, clock, percent, body, terminal, fill = table.unpack(elements, 4, 9)
+        local color = percent.textColor
+        assert(clock.text == " · " .. plain.text and clock.textAlignment == "right")
+        assert(clock.frame.x == plain.frame.x and clock.frame.w == plain.frame.w)
+        assert(clock.frame.y == plain.frame.y and clock.frame.h == plain.frame.h)
+        assert(clock.textColor == title.textColor and percent.text == displayed .. "%")
+        assert(percent.frame.y == clock.frame.y and percent.frame.h == clock.frame.h)
+        -- Compare text edges, not frame adjacency: matching right insets cancel.
+        assert(percent.textAlignment == "right" and percent.textFont == clock.textFont and percent.textSize == clock.textSize)
+        local advance = 13 * 1233 / 2048
+        local percentRight = percent.frame.x + percent.frame.w
+        local clockStart = clock.frame.x + clock.frame.w - utf8.len(clock.text) * advance
+        assert(math.abs(percentRight - clockStart) < 1e-9)
+        if raw < 10 then
+          assert(color.red > color.green and color.red > color.blue and color ~= clock.textColor)
+          lowColors[tostring(dark)] = color
+        else
+          assert(color == clock.textColor)
+        end
+        assert(body.action == "stroke" and body.strokeColor == color)
+        assert(terminal.action == "fill" and terminal.fillColor == color)
+        assert(title.frame.x + title.frame.w < body.frame.x)
+        local percentStart = percentRight - #percent.text * advance
+        assert(math.abs(percentStart - (terminal.frame.x + terminal.frame.w) - 8) < 1e-9)
+        if raw == 0 then
+          assert(fill == nil)
+        else
+          assert(fill.action == "fill" and fill.fillColor == color)
+          assert(fill.frame.x == body.frame.x + 2 and fill.frame.y == body.frame.y + 2)
+          assert(fill.frame.h == body.frame.h - 4)
+          assert(math.abs(fill.frame.w - (body.frame.w - 4) * raw / 100) < 1e-9)
+        end
+      end
+    end
+    assert(lowColors["true"].red > lowColors["false"].red and lowColors["true"].green > lowColors["false"].green)
+  end,
   ["BAR-001 BAR-006: event publication restores an externally hidden canvas without rerendering unchanged content"] = function()
     local f, hs = fake(); local owner = NativeBar.new(hs, function() end):start()
     local presentation = { displayId = "built-in", frame = { x = 0, y = 0, w = 100, h = 32 }, visible = true, elements = {} }

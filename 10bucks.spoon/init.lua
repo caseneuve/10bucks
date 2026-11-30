@@ -75,6 +75,12 @@ local function layoutDependencies(config)
       columns = { minRatio = .30, maxRatio = .70, defaultRatio = .5, columnGap = config.columnGap } } }
 end
 
+local function readBatteryPercentage()
+  -- Missing capacities return nil; an empty power-source list can also raise.
+  local ok, percentage = pcall(function() return hs.battery and hs.battery.percentage() end)
+  if ok then return percentage end
+end
+
 function Tenbucks:_publishBar()
   if not self.bar or not self.context then return end
   local status, layout = { position = nil, count = 0 }, "stack"
@@ -82,7 +88,8 @@ function Tenbucks:_publishBar()
     status, layout = self.core:status()
   end
   self.bar:present(Bar.format(Bar.view({ context = self.context, status = status, layout = layout,
-    actual = self.actualPresentation, timestamp = hs.timer.secondsSinceEpoch(), dark = self.darkAppearance })))
+    actual = self.actualPresentation, timestamp = hs.timer.secondsSinceEpoch(), dark = self.darkAppearance,
+    batteryPercentage = self.batteryPercentage })))
 end
 
 function Tenbucks:_stopObservers()
@@ -996,8 +1003,11 @@ function Tenbucks:start()
     if not self.starting then return end
     local style = hs.host and hs.host.interfaceStyle and hs.host.interfaceStyle() or nil
     self.darkAppearance = style == "Dark" -- appearance-change notification remains Hypothesis; no polling.
+    self.batteryPercentage = readBatteryPercentage()
     self.bar = NativeBar.new(hs, function(kind)
-      if kind == "appearance" then
+      if kind == "clock" then
+        self.batteryPercentage = readBatteryPercentage()
+      elseif kind == "appearance" then
         local current = hs.host and hs.host.interfaceStyle and hs.host.interfaceStyle() or nil
         self.darkAppearance = current == "Dark" -- Hypothesis pending manual theme-toggle evidence.
       end

@@ -1,6 +1,6 @@
 ---
 title: Show battery percentage beside the clock
-status: open
+status: in_progress
 priority: medium
 type: feature
 labels: []
@@ -12,14 +12,12 @@ blocks: []
 
 ## Context
 
-**Preliminary — discuss with the operator before implementation.**
-
 A glanceable percentage should not add a timer or put power-source reads on the focus path.
 
-## Proposed acceptance criteria
+## Acceptance criteria
 
 - [ ] Sample at startup and on the existing minute clock update; unrelated bar publications use the cached value (BAR-006).
-- [ ] Reserve enough space for `100%` without overlapping the clock. With no usable battery reading, omit the field.
+- [ ] Show a proportionally filled battery icon just before the percentage; use red for both when the raw charge is below 10%, otherwise the theme text color, with a modest gap at `0%`, `9%`, and `100%`. Keep the clock in place and separate the battery block from the date with ` · `, and omit the icon, percentage and separator when the reading is unusable.
 
 ## Affected files
 
@@ -29,6 +27,8 @@ A glanceable percentage should not add a timer or put power-source reads on the 
 
 GIVEN a battery-equipped Mac, WHEN the clock ticks after a percentage change, THEN the bar shows the updated percentage beside a readable clock.
 
-## Discussion notes
+## Scope and status
 
-Confirm whether to show charging state and whether minute freshness is sufficient. If immediate plug/unplug feedback matters, consider `hs.battery.watcher` rather than a faster timer.
+Numeric percentage and proportional fill; no charging indicator, battery watcher, or extra timer. Bar ordering is outside this item.
+
+Implemented in the feature worktree. Pure and composition checks cover cached reads, formatting, and fallback; guest pixels with controlled readings confirm red at 9%, normal color at 10%, full fill at 100%, and an unchanged neutral dot/date. Operator acceptance and integration remain pending.

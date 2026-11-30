@@ -4,8 +4,8 @@ local Bar = {}
 local HEIGHT, TOP_PADDING, RIGHT_INSET = 32, 4, 25
 -- Align rendered text with the privacy indicator and icons with the text centre.
 local CONTENT_OFFSET, ICON_OFFSET = 5, 3.5
-local DARK = { background = { red = .08, green = .09, blue = .12, alpha = .45 }, text = { red = .9, green = .92, blue = .96, alpha = 1 } }
-local LIGHT = { background = { red = .94, green = .95, blue = .97, alpha = .65 }, text = { red = .08, green = .09, blue = .12, alpha = 1 } }
+local DARK = { background = { red = .08, green = .09, blue = .12, alpha = .45 }, text = { red = .9, green = .92, blue = .96, alpha = 1 }, lowBattery = { red = 1, green = .43, blue = .43, alpha = 1 } }
+local LIGHT = { background = { red = .94, green = .95, blue = .97, alpha = .65 }, text = { red = .08, green = .09, blue = .12, alpha = 1 }, lowBattery = { red = .70, green = .08, blue = .12, alpha = 1 } }
 
 local function frame(frame) return { x = frame.x, y = frame.y, w = frame.w, h = frame.h } end
 -- BAR-004: this small pure reducer is composition-owned actual presentation,
@@ -61,7 +61,7 @@ function Bar.view(input)
   return { displayId = context.displayId, frame = frame(context.barFrame), visible = context.regularSpaceId ~= nil and input.actual.nativeFullscreen ~= true,
     layout = input.layout or "stack", regularPositions = positions, activeSpaceId = context.regularSpaceId,
     actual = input.actual or {}, position = status.position, count = status.count or 0,
-    timestamp = input.timestamp, dark = input.dark == true }
+    timestamp = input.timestamp, dark = input.dark == true, batteryPercentage = input.batteryPercentage }
 end
 
 local function desktopText(view)
@@ -79,12 +79,44 @@ end
 -- The practical future-formatter seam: semantic view in, plain canvas
 -- presentation out. No native handle, clock, or query enters this function.
 function Bar.format(view)
-  local palette, clockX, contentHeight = view.dark and DARK or LIGHT, math.max(0, view.frame.w - RIGHT_INSET - 168), HEIGHT - TOP_PADDING - CONTENT_OFFSET
+  local palette, contentHeight = view.dark and DARK or LIGHT, HEIGHT - TOP_PADDING - CONTENT_OFFSET
+  local clockText = os.date("%a, %d %b, %H:%M", math.floor(view.timestamp))
+  local clockWidth, battery = 168, view.batteryPercentage
+  local hasBattery = type(battery) == "number" and battery >= 0 and battery <= 100
+  local clockX = math.max(0, view.frame.w - RIGHT_INSET - clockWidth)
+  local statusX, percentText, percentRight, percentAdvance, batteryColor = clockX
+  if hasBattery then
+    local low = battery < 10
+    local rounded = math.floor(battery + 0.5)
+    percentText = (low and math.min(9, rounded) or rounded) .. "%"
+    batteryColor = low and palette.lowBattery or palette.text
+    clockText = " · " .. clockText
+    local advance = 13 * 1233 / 2048 -- Menlo glyph advance at 13 pt.
+    -- Both runs are right-aligned so equal canvas text insets cancel. Their
+    -- frames may overlap; the percent ends where the clock's leading space starts.
+    percentRight = clockX + clockWidth - utf8.len(clockText) * advance
+    percentAdvance = #percentText * advance
+    statusX = percentRight - percentAdvance - 22 -- 14 pt icon + gap, allowing for text inset.
+  end
+  local function statusText(x, width, text, color)
+    return { type = "text", frame = { x = x, y = TOP_PADDING + CONTENT_OFFSET, w = width, h = contentHeight },
+      text = text, textColor = color, textFont = "Menlo", textSize = 13, textAlignment = "right" }
+  end
   local elements = { { type = "rectangle", action = "fill", frame = { x = 0, y = 0, w = view.frame.w, h = HEIGHT }, fillColor = palette.background } }
   for _, item in ipairs(icon(view.layout, palette.text)) do elements[#elements + 1] = item end
-  elements[#elements + 1] = { type = "text", frame = { x = 34, y = TOP_PADDING + CONTENT_OFFSET, w = math.max(0, clockX - 46), h = contentHeight },
+  elements[#elements + 1] = { type = "text", frame = { x = 34, y = TOP_PADDING + CONTENT_OFFSET, w = math.max(0, statusX - 46), h = contentHeight },
     text = desktopText(view) .. "(" .. (view.position or 0) .. "/" .. view.count .. ") " .. truncate(title(view.actual), 90), textColor = palette.text, textFont = "Menlo", textSize = 13, textLineBreak = "truncateTail" }
-  elements[#elements + 1] = { type = "text", frame = { x = clockX, y = TOP_PADDING + CONTENT_OFFSET, w = 168, h = contentHeight }, text = os.date("%a, %d %b, %H:%M", math.floor(view.timestamp)), textColor = palette.text, textFont = "Menlo", textSize = 13, textAlignment = "right" }
+  elements[#elements + 1] = statusText(clockX, clockWidth, clockText, palette.text)
+  if hasBattery then
+    local color = batteryColor
+    local percentWidth = percentAdvance + 12 -- Leave room for text insets without moving the right edge.
+    elements[#elements + 1] = statusText(percentRight - percentWidth, percentWidth, percentText, color)
+    elements[#elements + 1] = { type = "rectangle", action = "stroke", frame = { x = statusX, y = 13, w = 11, h = 7 }, strokeColor = color, strokeWidth = 1.5 }
+    elements[#elements + 1] = { type = "rectangle", action = "fill", frame = { x = statusX + 12, y = 15, w = 2, h = 3 }, fillColor = color }
+    if battery > 0 then
+      elements[#elements + 1] = { type = "rectangle", action = "fill", frame = { x = statusX + 2, y = 15, w = 7 * battery / 100, h = 3 }, fillColor = color }
+    end
+  end
   return { displayId = view.displayId, spaceId = view.activeSpaceId, frame = frame(view.frame), visible = view.visible, elements = elements }
 end
 return Bar
