@@ -5,6 +5,11 @@ All notable changes to 10bucks are documented in this file.
 The rewritten engine uses `MAJOR.MINOR.PATCH`. Earlier alpha releases
 retain their original date-based versions.
 
+## [Unreleased] (planned 0.2.1)
+
+- A small lightning bolt appears beside the battery icon while the battery is
+  charging, not merely when the Mac is plugged in.
+
 ## [0.2.0] - 2026-11-30
 
 - The status bar shows the window position and count before the focused title,

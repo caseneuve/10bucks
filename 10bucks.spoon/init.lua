@@ -75,10 +75,11 @@ local function layoutDependencies(config)
       columns = { minRatio = .30, maxRatio = .70, defaultRatio = .5, columnGap = config.columnGap } } }
 end
 
-local function readBatteryPercentage()
+local function readBattery()
   -- Missing capacities return nil; an empty power-source list can also raise.
   local ok, percentage = pcall(function() return hs.battery and hs.battery.percentage() end)
-  if ok then return percentage end
+  local chargingOK, charging = pcall(function() return hs.battery and hs.battery.isCharging() end)
+  return ok and percentage or nil, chargingOK and charging == true
 end
 
 -- Native presentation resources only. Cache misses as well as images across
@@ -103,7 +104,7 @@ function Tenbucks:_publishBar()
   local image = self.appIcons[self.actualPresentation.bundleID] or nil
   local view = Bar.view({ context = self.context, status = status, layout = layout,
     actual = self.actualPresentation, timestamp = hs.timer.secondsSinceEpoch(), dark = self.darkAppearance,
-    batteryPercentage = self.batteryPercentage })
+    batteryPercentage = self.batteryPercentage, batteryCharging = self.batteryCharging })
   self.bar:present(Bar.format(view, image ~= nil), image)
 end
 
@@ -1023,10 +1024,10 @@ function Tenbucks:start()
     self.darkAppearance = style == "Dark" -- appearance-change notification remains Hypothesis; no polling.
     -- The chooser itself can acquire actual focus on first open.
     self:_cacheAppIcon(hs.processInfo.bundleID)
-    self.batteryPercentage = readBatteryPercentage()
+    self.batteryPercentage, self.batteryCharging = readBattery()
     self.bar = NativeBar.new(hs, function(kind)
       if kind == "clock" then
-        self.batteryPercentage = readBatteryPercentage()
+        self.batteryPercentage, self.batteryCharging = readBattery()
       elseif kind == "appearance" then
         local current = hs.host and hs.host.interfaceStyle and hs.host.interfaceStyle() or nil
         self.darkAppearance = current == "Dark" -- Hypothesis pending manual theme-toggle evidence.

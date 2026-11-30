@@ -1833,12 +1833,17 @@ return {
   end,
   ["BAR-006: battery reads only at startup and on the existing clock ticks"] = function()
     local f = fakeHs()
-    local reads, value, deadline, minute = 0, 100
+    local reads, chargingReads, value, charging, deadline, minute = 0, 0, 100, true
+    local function isCharging()
+      chargingReads = chargingReads + 1
+      if charging == "error" then error("charging unavailable") end
+      return charging
+    end
     hs.battery = { percentage = function()
       reads = reads + 1
       if value == false then error("empty power-source list") end
       return value
-    end }
+    end, isCharging = isCharging, powerSource = function() return "AC Power" end }
     local after, every = hs.timer.doAfter, hs.timer.doEvery
     hs.timer.doAfter = function(delay, callback)
       if delay == 59 then deadline = callback end
@@ -1855,22 +1860,35 @@ return {
       local elements = f.canvas.elements
       return (elements[6] and elements[6].text or "") .. elements[5].text
     end
-    assert(reads == 1 and text() == "100% · " .. clock and deadline and not minute)
-    value = 46.6
+    local function hasBolt()
+      local elements = f.canvas.elements
+      return elements[#elements].type == "segments"
+    end
+    assert(reads == 1 and chargingReads == 1 and text() == "100% · " .. clock and hasBolt() and deadline and not minute)
+    value, charging = 46.6, "error"
     focus(ten, 9)
     f.appearance.callback()
-    assert(reads == 1 and text() == "100% · " .. clock)
+    assert(reads == 1 and chargingReads == 1 and text() == "100% · " .. clock and hasBolt())
     deadline()
-    assert(reads == 2 and text() == "47% · " .. clock and minute)
-    value = nil
+    assert(reads == 2 and chargingReads == 2 and text() == "47% · " .. clock and not hasBolt() and minute)
+    charging = true
     minute()
-    assert(reads == 3 and text() == clock)
-    value = 0
+    assert(hasBolt())
+    hs.battery.isCharging = nil
     minute()
-    assert(reads == 4 and text() == "0% · " .. clock)
+    assert(reads == 4 and chargingReads == 3 and text() == "47% · " .. clock and not hasBolt())
+    hs.battery.isCharging = isCharging
+    for _, result in ipairs({ false, 1 }) do
+      value, charging = 0, result
+      minute()
+      assert(text() == "0% · " .. clock and not hasBolt())
+    end
+    value, charging = nil, true
+    minute()
+    assert(text() == clock and not hasBolt())
     value = false
     minute()
-    assert(reads == 5 and text() == clock)
+    assert(reads == 8 and chargingReads == 7 and text() == clock and not hasBolt())
     ten:stop()
   end,
   ["BAR-006 STATE-002: committed command feedback publishes before native focus execution"] = function()

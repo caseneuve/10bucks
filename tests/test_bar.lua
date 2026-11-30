@@ -36,10 +36,11 @@ return {
     local plain = baseline[5]
     assert(#baseline == 5)
     for _, value in ipairs({ -1, 101, "50", math.huge, 0/0 }) do
-      view.batteryPercentage = value
+      view.batteryPercentage, view.batteryCharging = value, true
       local elements = Bar.format(view).elements
       assert(#elements == 5 and elements[5].text == plain.text and elements[5].frame.x == plain.frame.x)
     end
+    view.batteryCharging = false
     local lowColors = {}
     for _, dark in ipairs({ false, true }) do
       view.dark = dark
@@ -78,6 +79,19 @@ return {
           assert(fill.frame.x == body.frame.x + 2 and fill.frame.y == body.frame.y + 2)
           assert(fill.frame.h == body.frame.h - 4)
           assert(math.abs(fill.frame.w - (body.frame.w - 4) * raw / 100) < 1e-9)
+        end
+        view.batteryCharging = true
+        local charging = Bar.format(view).elements
+        view.batteryCharging = false
+        assert(#charging == #elements + 1 and charging[4].frame.w == title.frame.w - 8)
+        for i = 5, #elements do
+          for key, value in pairs(elements[i].frame) do assert(charging[i].frame[key] == value) end
+        end
+        local bolt = charging[#charging]
+        assert(bolt.type == "segments" and bolt.action == "stroke" and bolt.strokeColor == color)
+        assert(#bolt.coordinates == 4)
+        for _, point in ipairs(bolt.coordinates) do
+          assert(point.x > charging[4].frame.x + charging[4].frame.w and point.x < body.frame.x)
         end
       end
     end

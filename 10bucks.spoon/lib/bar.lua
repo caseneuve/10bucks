@@ -63,7 +63,7 @@ function Bar.view(input)
   return { displayId = context.displayId, frame = frame(context.barFrame), visible = context.regularSpaceId ~= nil and input.actual.nativeFullscreen ~= true,
     layout = input.layout or "stack", regularPositions = positions, activeSpaceId = context.regularSpaceId,
     actual = input.actual or {}, position = status.position, count = status.count or 0,
-    timestamp = input.timestamp, dark = input.dark == true, batteryPercentage = input.batteryPercentage }
+    timestamp = input.timestamp, dark = input.dark == true, batteryPercentage = input.batteryPercentage, batteryCharging = input.batteryCharging }
 end
 
 local function desktopText(view)
@@ -85,6 +85,7 @@ function Bar.format(view, hasAppIcon)
   local clockText = os.date("%a, %d %b, %H:%M", math.floor(view.timestamp))
   local clockWidth, battery = 168, view.batteryPercentage
   local hasBattery = type(battery) == "number" and battery >= 0 and battery <= 100
+  local charging = hasBattery and view.batteryCharging == true
   local clockX = math.max(0, view.frame.w - RIGHT_INSET - clockWidth)
   local statusX, percentText, percentRight, percentAdvance, batteryColor = clockX
   if hasBattery then
@@ -109,7 +110,7 @@ function Bar.format(view, hasAppIcon)
     return { type = "text", frame = { x = x, y = TOP_PADDING + CONTENT_OFFSET, w = width, h = contentHeight },
       text = text, textColor = palette.text, textFont = "Menlo", textSize = 13, textLineBreak = "truncateTail" }
   end
-  local left, right = 34, statusX - 12
+  local left, right = 34, statusX - 12 - (charging and 8 or 0)
   local prefix = desktopText(view) .. "(" .. (view.position or 0) .. "/" .. view.count .. ")"
   local windowTitle = truncate(title(view.actual), 90)
   local appIconFrame
@@ -132,6 +133,11 @@ function Bar.format(view, hasAppIcon)
     elements[#elements + 1] = { type = "rectangle", action = "fill", frame = { x = statusX + 12, y = 15, w = 2, h = 3 }, fillColor = color }
     if battery > 0 then
       elements[#elements + 1] = { type = "rectangle", action = "fill", frame = { x = statusX + 2, y = 15, w = 7 * battery / 100, h = 3 }, fillColor = color }
+    end
+    if charging then
+      elements[#elements + 1] = { type = "segments", action = "stroke", strokeColor = color, strokeWidth = 1.5,
+        coordinates = { { x = statusX - 4, y = 12 }, { x = statusX - 8, y = 17 },
+          { x = statusX - 4, y = 17 }, { x = statusX - 8, y = 21 } } }
     end
   end
   return { displayId = view.displayId, spaceId = view.activeSpaceId, frame = frame(view.frame), visible = view.visible, elements = elements, appIconFrame = appIconFrame }
