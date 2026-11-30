@@ -1,5 +1,5 @@
--- Thin native owner for the one display overlay bar. It receives preformatted
--- presentation only; callbacks ask composition to publish a fresh cached view.
+-- Thin native owner for the one display overlay bar. Callbacks ask composition
+-- to publish a fresh cached view.
 local NativeBar = {}
 NativeBar.__index = NativeBar
 
@@ -70,7 +70,12 @@ function NativeBar:_ensure()
   self.canvas:canvasMouseEvents(false, false, true, false)
   self.canvas:mouseCallback(function(...) self:_mouse(...) end)
 end
-function NativeBar:present(presentation)
+function NativeBar:present(presentation, appIcon)
+  if appIcon and presentation.appIconFrame then
+    local elements = presentation.elements
+    elements[#elements + 1] = { type = "image", image = appIcon, frame = presentation.appIconFrame,
+      imageScaling = "scaleProportionally" }
+  end
   assert(type(presentation.displayId) == "string" and presentation.displayId ~= "", "bar presentation requires display identity")
   if self.displayId then assert(self.displayId == presentation.displayId, "native bar owns one display") else self.displayId = presentation.displayId end
   if not presentation.visible then

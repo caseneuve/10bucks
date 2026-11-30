@@ -374,12 +374,19 @@ return {
     assert(f.focuses == focuses + 1 and not restarted.rejection)
     ten:stop(); assert(restarted.deleted and not restarted.visible and not restarted.complete)
   end,
-  ["CHOOSE-001 WIN-001: excluded lifetime has no chooser row"] = function()
-    local f = fakeHs(); local ten = load(f):configure({ builtInDisplayUUID = "built-in", rules = {
+  ["BAR-004 CHOOSE-001 WIN-001: excluded focus caches its icon without adding a chooser row"] = function()
+    local f = fakeHs(); local icon, reads = {}, 0
+    hs.image = { imageFromAppBundle = function(bundle)
+      assert(bundle == "app"); reads = reads + 1; return icon
+    end }
+    local ten = load(f):configure({ builtInDisplayUUID = "built-in", rules = {
       { match = {}, action = "exclude" },
     } }):start(); local ui = chooserUI()
-    ten:_submitCommand({ type = "OpenWindowChooser" }); assert(#ui.rows == 0)
-    f.windowWatcher.callback(nil, "AXTitleChanged"); assert(#ui.rows == 0)
+    ten:_submitCommand({ type = "OpenWindowChooser" }); assert(#ui.rows == 0 and reads == 0)
+    f.focusedWindow = f.window
+    assert(ten.host:observeFocus())
+    assert(ten.appIcons.app == icon and reads == 1 and #ui.rows == 0)
+    f.windowWatcher.callback(nil, "AXTitleChanged"); assert(#ui.rows == 0 and reads == 1)
     ten:stop()
   end,
   ["CHOOSE-001 CHOOSE-003: unplaced fullscreen title and termination retain then remove row"] = function()
@@ -1302,8 +1309,12 @@ return {
       ten:stop()
     end
   end,
-  ["SPACE-006 CHOOSE-001 CHOOSE-003: provisional routes require a surviving regular Core"] = function()
+  ["SPACE-006 CHOOSE-001 CHOOSE-002 CHOOSE-003: provisional routes require a surviving regular Core"] = function()
     local f = fakeHs(); local ui = chooserUI()
+    local peerIcon, peerReads = {}, 0
+    hs.image = { imageFromAppBundle = function(bundle)
+      if bundle == 'peer' then peerReads = peerReads + 1; return peerIcon end
+    end }
     f.activeSpace = 'next-space'
     f.topology = { { ManagedSpaceID = 'space', type = 0 }, { ManagedSpaceID = 'next-space', type = 0 },
       { ManagedSpaceID = 'third-space', type = 0 } }
@@ -1319,10 +1330,11 @@ return {
     ten:start()
     assert(ten.cores.space and not ten.cores.space:state().manager.windows[9], 'inactive provisional owner must get a lazy Core')
     assert(not ten.cores['third-space'])
-    assert(ten:_submitEvent({ type = 'WindowReady', decision = { action = 'provisional' }, id = 10,
-      title = 'Peer', spaceId = 'third-space', application = { pid = 8 }, resource = 100 }, {}))
     assert(ten:_submitCommand({ type = 'OpenWindowChooser' }))
+    assert(ten:_submitEvent({ type = 'WindowReady', decision = { action = 'provisional' }, id = 10,
+      title = 'Peer', spaceId = 'third-space', application = { pid = 8, bundleID = 'peer' }, resource = 100 }, {}))
     assert(#ui.rows == 2 and ui.rows[1].provisional and ui.rows[2].provisional)
+    assert(ui.rows[2].image == peerIcon and peerReads == 1)
     local stale, peer, cache = ui.rows[1], ui.rows[2], ten.chooserRows
 
     f.topology = { { ManagedSpaceID = 'next-space', type = 0 }, { ManagedSpaceID = 'third-space', type = 0 } }
@@ -1887,6 +1899,86 @@ return {
     f.interfaceStyle = "Dark"; f.appearance.callback()
     assert(f.canvas.elements[1].fillColor.red == .08)
     ten:stop()
+  end,
+  ["TODO0011 CHOOSE-002 BAR-004: chooser and actual focus share bundle icon lookups, including misses"] = function()
+    local f, element = fakeHs()
+    hs.processInfo.bundleID = "chooser-owner"
+    local ui, appIcon, popupIcon, coldIcon, reads = chooserUI(), {}, {}, {}, {}
+    hs.image = { imageFromAppBundle = function(bundle)
+      reads[bundle] = (reads[bundle] or 0) + 1
+      return ({ app = appIcon, popup = popupIcon, cold = coldIcon })[bundle]
+    end }
+    f.geometry = { x = 0, y = 0, w = 800, h = 600 }
+    f.focusedWindow = f.window
+    local ten = load(f):start()
+    local function window(id, title, app)
+      local w = {}; for key, value in pairs(f.window) do w[key] = value end
+      w.id, w.title = function() return id end, function() return title end
+      w.application = app and function() return app end or w.application
+      w.setFrame, w.focus = function() end, function() f.focusedWindow = w end
+      w.newWatcher = function(_, callback) return { callback = callback, start = function() end, stop = function() end } end
+      return w
+    end
+    hs.axuielement.windowElement = function() return element end
+    local peer = window(10, "Other window")
+    f.appWatcher.callback(peer, "AXWindowCreated")
+    local function barImage()
+      for _, item in ipairs(f.canvas.elements) do if item.type == "image" then return item.image end end
+    end
+    local cold = window(11, "Cold", { isHidden = function() return false end, pid = function() return 11 end,
+      name = function() return "Cold" end, bundleID = function() return "cold" end })
+    assert(ten.host:_ready(cold, "bootstrap", ten.host.windowCallback) == "ready")
+    assert(ten.actualPresentation.bundleID == "app" and barImage() == appIcon)
+    local missing = window(12, "Missing", { isHidden = function() return false end, pid = function() return 12 end,
+      name = function() return "Missing" end, bundleID = function() return "missing" end })
+    assert(ten.host:_ready(missing, "bootstrap", ten.host.windowCallback) == "ready")
+    local function assertChooserReads()
+      assert(reads.app == 1 and reads.cold == 1 and reads.missing == 1 and reads["chooser-owner"] == 1)
+    end
+    assertChooserReads() -- Both unfocused bundles were read before first open.
+    assert(ten:_submitCommand({ type = "OpenWindowChooser" }))
+    assert(#ui.rows == 4 and ui.rows[1].windowId == 9 and ui.rows[2].windowId == 10)
+    assert(ui.rows[1].image == appIcon and ui.rows[2].image == appIcon)
+    assert(ui.rows[3].windowId == 11 and ui.rows[3].image == coldIcon)
+    assert(ui.rows[4].windowId == 12 and ui.rows[4].image == nil)
+    assertChooserReads()
+    ui:query("cold")
+    assert(#ui.rows == 1 and ui.rows[1].image == coldIcon)
+    ui:query("missing")
+    assert(#ui.rows == 1 and ui.rows[1].windowId == 12 and ui.rows[1].image == nil)
+    assertChooserReads()
+    ui.complete(nil)
+    ui:hide()
+    assert(ten:_submitCommand({ type = "OpenWindowChooser" }))
+    assert(#ui.rows == 4 and ui.rows[3].image == coldIcon and ui.rows[4].image == nil)
+    assertChooserReads()
+    ui:query("window")
+    assert(#ui.rows == 2 and ui.rows[1].image == appIcon and ui.rows[2].image == appIcon)
+    f.window.title = function() return "Renamed" end
+    f.windowWatcher.callback(nil, "AXTitleChanged")
+    assert(#ui.rows == 1 and ui.rows[1].windowId == 10 and ui.rows[1].image == appIcon)
+    ui:query("renamed")
+    assert(#ui.rows == 1 and ui.rows[1].windowId == 9 and ui.rows[1].text == "Renamed" and ui.rows[1].image == appIcon)
+    ui:query("")
+
+    for i, bundle in ipairs({ "popup", "missing" }) do
+      local popup = window(90 + i, "Popup", { pid = function() return 90 + i end,
+        name = function() return "App" end, bundleID = function() return bundle end })
+      f.focusedWindow = popup
+      assert(ten.host:observeFocus())
+      assert(ten.actualPresentation.bundleID == bundle and not ten.core:state().manager.windows[90 + i])
+      assert(#ui.rows == 4 and ui.rows[1].windowId == 9 and ui.rows[2].windowId == 10)
+      assert(barImage() == (bundle == "popup" and popupIcon or nil))
+      ten.host:observeFocus()
+    end
+    assert(f.canvas.elements[4].text:find(") Popup", 1, true), "a missing icon must leave the title attached to the prefix")
+    ui:query("other")
+    assert(#ui.rows == 1 and ui.rows[1].windowId == 10 and ui.rows[1].image == appIcon)
+    ui.complete(ui.rows[1]); assert(f.focusedWindow == peer)
+    assertChooserReads()
+    assert(reads.popup == 1)
+    ten:stop()
+    assert(next(ten.appIcons) == nil)
   end,
   ["LIFE-001: real Host-to-Windows sink refusal cleans only a newly provisional conflicting route"] = function()
     local f, element = fakeHs(); local ten = load(f); ten:start()

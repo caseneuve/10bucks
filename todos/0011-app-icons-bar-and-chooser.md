@@ -1,6 +1,6 @@
 ---
 title: Show application icons in the status bar and window chooser
-status: open
+status: in_progress
 priority: medium
 type: feature
 labels: []
@@ -12,7 +12,7 @@ blocks: []
 
 ## Context
 
-**Preliminary — discuss with the operator before implementation.**
+Operator selected default A: a 16-point full-color icon after desktop/count and before the title, and a native row image in the chooser. Placement belongs to the formatter, not to icon identity or lookup. User-configurable blocks and command output are deferred.
 
 The bar represents actual focus, even for excluded popups; each chooser row represents one managed target. Derive each icon from the app it represents, not from managed selection or display-name matching.
 

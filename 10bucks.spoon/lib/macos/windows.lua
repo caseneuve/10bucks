@@ -319,6 +319,7 @@ function Windows:_window(observation, generation)
       self:_emit({ type = "ActualFocusChanged", id = observation.id,
         title = type(observation.title) == "string" and observation.title or nil,
         applicationName = type(observation.applicationName) == "string" and observation.applicationName or nil,
+        bundleID = type(observation.bundleID) == "string" and observation.bundleID or nil,
         applicationPid = observation.applicationPid, resource = observation.resource,
         appResource = observation.appResource, presentationResource = observation.presentationResource,
         nativeFullscreen = observation.nativeFullscreen == true, tabGroup = observation.tabGroup, tabOwners = observation.tabOwners })

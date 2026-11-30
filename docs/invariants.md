@@ -318,7 +318,7 @@ Chooser lists discovered managed windows across regular and native-fullscreen Sp
 
 ### CHOOSE-002 — Cached backend
 
-Opening chooser MUST use incrementally cached rows and perform no global AX/window enumeration or per-window icon lookup.
+Opening chooser MUST use incrementally cached rows and perform no global AX/window enumeration or per-window icon lookup. When available, show the owning application’s native icon beside each row, reused by bundle ID; icon availability never affects ranking or target identity.
 
 ### CHOOSE-003 — Stable admission order and ranked search
 
@@ -344,7 +344,7 @@ The bar shows active layout, regular desktop positions, actual focused window ti
 
 ### BAR-004 — Actual focus title
 
-If an unmanaged popup/excluded window has actual focus, the bar shows that actual title/application while retaining the active managed stack context for count/navigation.
+The default formatter places the actual focused application’s full-color icon after the count, before the title. Omit the icon and its gap when unavailable or when the remaining bar width cannot accommodate both icon and title. If an unmanaged popup/excluded window has actual focus, the bar shows that actual title/application while retaining the active managed stack context for count/navigation.
 
 ### BAR-005 — Available count
 

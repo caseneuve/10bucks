@@ -1289,7 +1289,7 @@ function Host:observeFocus(expectedId, mainPid, expectedRecord)
   self:_observePresentation(focused, actualId, pid, app)
   local fullscreen = call(focused, "isFullScreen")
   self.windowCallback({ kind = "focus", id = actualId, title = call(focused, "title"),
-    applicationName = call(app, "name"), applicationPid = pid, nativeFullscreen = fullscreen == true,
+    applicationName = call(app, "name"), bundleID = call(app, "bundleID"), applicationPid = pid, nativeFullscreen = fullscreen == true,
     needsRegularOwner = expectedId == nil and record and record.needsRegularOwner ~= nil and fullscreen == false,
     resource = record and record.lease, appResource = appRecord and appRecord.lease, presentationResource = self.presentationLease,
     tabGroup = tabGroup, tabOwners = tabOwners })

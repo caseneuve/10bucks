@@ -83,6 +83,23 @@ return {
     end
     assert(lowColors["true"].red > lowColors["false"].red and lowColors["true"].green > lowColors["false"].green)
   end,
+  ["BAR-004 BAR-006: app icon has a six-point title gap and long title stays clear of the battery"] = function()
+    local view = { frame = { x = 0, y = 0, w = 400, h = 32 }, regularPositions = {}, position = 1, count = 1,
+      actual = { title = ("Long title "):rep(12) }, timestamp = 0, batteryPercentage = 75 }
+    local wide = Bar.format(view, true)
+    local icon, title, battery = wide.appIconFrame, wide.elements[5], wide.elements[8]
+    assert(icon and wide.elements[4].text == "(1/1)")
+    assert(icon.w == 16 and title.frame.x - (icon.x + icon.w) == 6)
+    assert(title.frame.x + title.frame.w < battery.frame.x)
+    assert(title.textLineBreak == "truncateTail")
+
+    view.frame.w = 320
+    local narrow = Bar.format(view, true)
+    title, battery = narrow.elements[4], narrow.elements[7]
+    assert(not narrow.appIconFrame and title.text:find("(1/1) Long title", 1, true) == 1)
+    assert(title.frame.x == wide.elements[4].frame.x and title.frame.w > 0)
+    assert(title.frame.x + title.frame.w < battery.frame.x and title.textLineBreak == "truncateTail")
+  end,
   ["BAR-001 BAR-006: event publication restores an externally hidden canvas without rerendering unchanged content"] = function()
     local f, hs = fake(); local owner = NativeBar.new(hs, function() end):start()
     local presentation = { displayId = "built-in", frame = { x = 0, y = 0, w = 100, h = 32 }, visible = true, elements = {} }

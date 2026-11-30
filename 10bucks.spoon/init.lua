@@ -31,7 +31,7 @@ Tenbucks.defaultHotkeys = Config.defaults.hotkeys
 
 function Tenbucks.new(nativeValidity, nativeDiscovery)
   return setmetatable({ nativeValidity = nativeValidity, nativeDiscovery = nativeDiscovery, hotkeyBindings = {}, getenv = os.getenv,
-    focusHistory = FocusHistory.new(), chooserRows = {}, actualPresentation = {}, handleRegistry = HandleRegistry.new() }, Tenbucks):configure({})
+    focusHistory = FocusHistory.new(), chooserRows = {}, appIcons = {}, actualPresentation = {}, handleRegistry = HandleRegistry.new() }, Tenbucks):configure({})
 end
 
 function Tenbucks:_record(kind)
@@ -81,15 +81,30 @@ local function readBatteryPercentage()
   if ok then return percentage end
 end
 
+-- Native presentation resources only. Cache misses as well as images across
+-- both surfaces so title changes and chooser typing never repeat a lookup.
+function Tenbucks:_cacheAppIcon(id)
+  if type(id) == "string" and id ~= "" and self.appIcons[id] == nil then
+    self.appIcons[id] = hs.image and hs.image.imageFromAppBundle(id) or false
+  end
+end
+
+function Tenbucks:_updateActualPresentation(event)
+  self.actualPresentation = Bar.reduceActual(self.actualPresentation, event)
+  if event.type == "ActualFocusChanged" then self:_cacheAppIcon(self.actualPresentation.bundleID) end
+end
+
 function Tenbucks:_publishBar()
   if not self.bar or not self.context then return end
   local status, layout = { position = nil, count = 0 }, "stack"
   if self.core and not self.suspended then
     status, layout = self.core:status()
   end
-  self.bar:present(Bar.format(Bar.view({ context = self.context, status = status, layout = layout,
+  local image = self.appIcons[self.actualPresentation.bundleID] or nil
+  local view = Bar.view({ context = self.context, status = status, layout = layout,
     actual = self.actualPresentation, timestamp = hs.timer.secondsSinceEpoch(), dark = self.darkAppearance,
-    batteryPercentage = self.batteryPercentage })))
+    batteryPercentage = self.batteryPercentage })
+  self.bar:present(Bar.format(view, image ~= nil), image)
 end
 
 function Tenbucks:_stopObservers()
@@ -284,6 +299,7 @@ function Tenbucks:_coreForManagedWindow(windowId, lease)
 end
 
 function Tenbucks:_updateChooser(event)
+  if event.type == "Upsert" then self:_cacheAppIcon(event.row.bundleID) end
   self.chooserRows = WindowChooser.reduce(self.chooserRows, event)
   if self.windowChooser then self.windowChooser:refresh() end
 end
@@ -298,7 +314,7 @@ function Tenbucks:_cacheReady(event)
   local route = self.handleRegistry:target(event.id, event.resource)
   if route and (type(route.lease) == "number" or type(route.lease) == "string") and self:_targetIsManaged(route) then
     self:_updateChooser({ type = "Upsert", row = { windowId = event.id, lease = route.lease,
-      pid = event.application.pid, text = event.title or "", subText = event.application.name or "" } })
+      pid = event.application.pid, bundleID = event.application.bundleID, text = event.title or "", subText = event.application.name or "" } })
   end
 end
 
@@ -344,7 +360,7 @@ function Tenbucks:_deliverEvent(event, handle)
     -- Excluded lifetime events retire observation decisions, never enter Core.
     self:_publishBar(); return true
   end
-  self.actualPresentation = Bar.reduceActual(self.actualPresentation, event)
+  self:_updateActualPresentation(event)
   -- Resize can confirm the native property before it confirms a regular owner.
   -- Only regular WindowReady below restores or relocates the saved slot.
   if event.type == "WindowExitedNativeFullscreen" then self:_publishBar(); return true end
@@ -416,7 +432,7 @@ function Tenbucks:_deliverEvent(event, handle)
     if handle == nil or not readyRouteAllowed() or not self:_coreForSpace(event.spaceId) then return false end
     rememberReady()
     self:_updateChooser({ type = "Upsert", row = { windowId = event.id, lease = event.resource,
-      pid = event.application.pid, text = event.title or "", subText = event.application.name or "", provisional = true } })
+      pid = event.application.pid, bundleID = event.application.bundleID, text = event.title or "", subText = event.application.name or "", provisional = true } })
     return true
   end
   if event.type == "ProvisionalUnavailable" or (event.type == "WindowReady" and event.fromProvisional and readyAction == "exclude") then
@@ -758,7 +774,9 @@ function Tenbucks:_submitCommand(command)
         for _, row in ipairs(self.chooserRows) do
           if self:_chooserRoute(row) then rows[#rows + 1] = row end
         end
-        return WindowChooser.filter(rows, query)
+        local choices = WindowChooser.filter(rows, query)
+        for _, choice in ipairs(choices) do choice.image = self.appIcons[choice.bundleID] or nil end
+        return choices
       end,
         function(choice) return self:_chooseWindow(choice) end,
         function() if self.started and self.host then self.host:observeFocus() end end)
@@ -855,7 +873,7 @@ function Tenbucks:_startHost(context)
       records = Rules.reduce(records, event)
       if event.type == "WindowReady" and event.decision.action == "exclude" and not event.fromProvisional then return true end
       if event.type ~= "WindowReady" and authorized and observed.action == "exclude" then
-        self.actualPresentation = Bar.reduceActual(self.actualPresentation, event)
+        self:_updateActualPresentation(event)
         self:_publishBar(); return true
       end
       return self:_submitEvent(event, event.id and adapter:handleForId(event.id,
@@ -1003,6 +1021,8 @@ function Tenbucks:start()
     if not self.starting then return end
     local style = hs.host and hs.host.interfaceStyle and hs.host.interfaceStyle() or nil
     self.darkAppearance = style == "Dark" -- appearance-change notification remains Hypothesis; no polling.
+    -- The chooser itself can acquire actual focus on first open.
+    self:_cacheAppIcon(hs.processInfo.bundleID)
     self.batteryPercentage = readBatteryPercentage()
     self.bar = NativeBar.new(hs, function(kind)
       if kind == "clock" then
@@ -1056,7 +1076,7 @@ function Tenbucks:stop()
   self.originContext = nil
   self.canaryObservedVersion = nil
   if self.windowChooser then self.windowChooser:stop(); self.windowChooser = nil end
-  self.chooserRows = {}
+  self.chooserRows, self.appIcons = {}, {}
   self.focusHistory = FocusHistory.new()
   self.actualPresentation = {}
   self.handleRegistry:clear()

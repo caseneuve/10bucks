@@ -14,7 +14,7 @@ function Chooser.reduce(rows, event)
       nextRows[#nextRows + 1] = event.row; found = true
     elseif event.type == "Title" and matches then
       nextRows[#nextRows + 1] = { windowId = row.windowId, lease = row.lease,
-        pid = row.pid, text = event.title, subText = row.subText, provisional = row.provisional }
+        pid = row.pid, bundleID = row.bundleID, text = event.title, subText = row.subText, provisional = row.provisional }
     else nextRows[#nextRows + 1] = row end
   end
   if event.type == "Upsert" and not found then nextRows[#nextRows + 1] = event.row end
@@ -106,7 +106,7 @@ function Chooser.filter(rows, query)
     local subText = row.subText
     if row.provisional then subText = subText == "" and "Minimized" or (subText .. " · Minimized") end
     choices[#choices + 1] = { text = text, subText = subText,
-      windowId = row.windowId, lease = row.lease, provisional = row.provisional }
+      windowId = row.windowId, lease = row.lease, provisional = row.provisional, bundleID = row.bundleID }
   end
   return choices
 end

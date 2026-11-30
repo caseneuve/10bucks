@@ -4,6 +4,7 @@ local Bar = {}
 local HEIGHT, TOP_PADDING, RIGHT_INSET = 32, 4, 25
 -- Align rendered text with the privacy indicator and icons with the text centre.
 local CONTENT_OFFSET, ICON_OFFSET = 5, 3.5
+local TEXT_ADVANCE = 13 * 1233 / 2048 -- Menlo glyph advance at 13 pt.
 local DARK = { background = { red = .08, green = .09, blue = .12, alpha = .45 }, text = { red = .9, green = .92, blue = .96, alpha = 1 }, lowBattery = { red = 1, green = .43, blue = .43, alpha = 1 } }
 local LIGHT = { background = { red = .94, green = .95, blue = .97, alpha = .65 }, text = { red = .08, green = .09, blue = .12, alpha = 1 }, lowBattery = { red = .70, green = .08, blue = .12, alpha = 1 } }
 
@@ -16,6 +17,7 @@ function Bar.reduceActual(actual, event)
     if event.id == nil then return {} end
     return { id = event.id, title = type(event.title) == "string" and event.title or nil,
       applicationName = type(event.applicationName) == "string" and event.applicationName or nil,
+      bundleID = type(event.bundleID) == "string" and event.bundleID or nil,
       applicationPid = event.applicationPid, windowResource = event.resource,
       appResource = event.appResource, presentationResource = event.presentationResource,
       nativeFullscreen = event.nativeFullscreen == true }
@@ -24,14 +26,14 @@ function Bar.reduceActual(actual, event)
   local matchingPresentation = event.presentationResource ~= nil and event.presentationResource == actual.presentationResource
   if event.type == "WindowTitleChanged" and actual.id == event.id and (matchingWindow or matchingPresentation) then
     return { id = actual.id, title = event.title, applicationName = actual.applicationName,
-      applicationPid = actual.applicationPid, windowResource = actual.windowResource,
+      bundleID = actual.bundleID, applicationPid = actual.applicationPid, windowResource = actual.windowResource,
       appResource = actual.appResource, presentationResource = actual.presentationResource,
       nativeFullscreen = actual.nativeFullscreen == true }
   end
   if event.id == actual.id and (matchingWindow or matchingPresentation)
     and (event.type == "WindowEnteredNativeFullscreen" or event.type == "WindowExitedNativeFullscreen") then
     return { id = actual.id, title = actual.title, applicationName = actual.applicationName,
-      applicationPid = actual.applicationPid, windowResource = actual.windowResource,
+      bundleID = actual.bundleID, applicationPid = actual.applicationPid, windowResource = actual.windowResource,
       appResource = actual.appResource, presentationResource = actual.presentationResource,
       nativeFullscreen = event.type == "WindowEnteredNativeFullscreen" }
   end
@@ -78,7 +80,7 @@ end
 
 -- The practical future-formatter seam: semantic view in, plain canvas
 -- presentation out. No native handle, clock, or query enters this function.
-function Bar.format(view)
+function Bar.format(view, hasAppIcon)
   local palette, contentHeight = view.dark and DARK or LIGHT, HEIGHT - TOP_PADDING - CONTENT_OFFSET
   local clockText = os.date("%a, %d %b, %H:%M", math.floor(view.timestamp))
   local clockWidth, battery = 168, view.batteryPercentage
@@ -91,11 +93,10 @@ function Bar.format(view)
     percentText = (low and math.min(9, rounded) or rounded) .. "%"
     batteryColor = low and palette.lowBattery or palette.text
     clockText = " · " .. clockText
-    local advance = 13 * 1233 / 2048 -- Menlo glyph advance at 13 pt.
     -- Both runs are right-aligned so equal canvas text insets cancel. Their
     -- frames may overlap; the percent ends where the clock's leading space starts.
-    percentRight = clockX + clockWidth - utf8.len(clockText) * advance
-    percentAdvance = #percentText * advance
+    percentRight = clockX + clockWidth - utf8.len(clockText) * TEXT_ADVANCE
+    percentAdvance = #percentText * TEXT_ADVANCE
     statusX = percentRight - percentAdvance - 22 -- 14 pt icon + gap, allowing for text inset.
   end
   local function statusText(x, width, text, color)
@@ -104,8 +105,24 @@ function Bar.format(view)
   end
   local elements = { { type = "rectangle", action = "fill", frame = { x = 0, y = 0, w = view.frame.w, h = HEIGHT }, fillColor = palette.background } }
   for _, item in ipairs(icon(view.layout, palette.text)) do elements[#elements + 1] = item end
-  elements[#elements + 1] = { type = "text", frame = { x = 34, y = TOP_PADDING + CONTENT_OFFSET, w = math.max(0, statusX - 46), h = contentHeight },
-    text = desktopText(view) .. "(" .. (view.position or 0) .. "/" .. view.count .. ") " .. truncate(title(view.actual), 90), textColor = palette.text, textFont = "Menlo", textSize = 13, textLineBreak = "truncateTail" }
+  local function leftText(x, width, text)
+    return { type = "text", frame = { x = x, y = TOP_PADDING + CONTENT_OFFSET, w = width, h = contentHeight },
+      text = text, textColor = palette.text, textFont = "Menlo", textSize = 13, textLineBreak = "truncateTail" }
+  end
+  local left, right = 34, statusX - 12
+  local prefix = desktopText(view) .. "(" .. (view.position or 0) .. "/" .. view.count .. ")"
+  local windowTitle = truncate(title(view.actual), 90)
+  local appIconFrame
+  local iconX = left + utf8.len(prefix) * TEXT_ADVANCE + 10 -- Canvas text inset + gap.
+  local iconSize, titleGap = 16, 6
+  local titleX = iconX + iconSize + titleGap
+  if hasAppIcon and titleX + 20 <= right then
+    elements[#elements + 1] = leftText(left, iconX - left, prefix)
+    appIconFrame = { x = iconX, y = 8.5, w = iconSize, h = iconSize }
+    elements[#elements + 1] = leftText(titleX, right - titleX, windowTitle)
+  else
+    elements[#elements + 1] = leftText(left, math.max(0, right - left), prefix .. " " .. windowTitle)
+  end
   elements[#elements + 1] = statusText(clockX, clockWidth, clockText, palette.text)
   if hasBattery then
     local color = batteryColor
@@ -117,6 +134,6 @@ function Bar.format(view)
       elements[#elements + 1] = { type = "rectangle", action = "fill", frame = { x = statusX + 2, y = 15, w = 7 * battery / 100, h = 3 }, fillColor = color }
     end
   end
-  return { displayId = view.displayId, spaceId = view.activeSpaceId, frame = frame(view.frame), visible = view.visible, elements = elements }
+  return { displayId = view.displayId, spaceId = view.activeSpaceId, frame = frame(view.frame), visible = view.visible, elements = elements, appIconFrame = appIconFrame }
 end
 return Bar
