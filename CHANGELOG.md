@@ -5,6 +5,15 @@ All notable changes to 10bucks are documented in this file.
 The rewritten engine uses `MAJOR.MINOR.PATCH`. Earlier alpha releases
 retain their original date-based versions.
 
+## [0.2.0] - 2026-11-30
+
+- The status bar shows the window position and count before the focused title,
+  keeping the numbers readable even when the title is long.
+- A battery icon and percentage appear beside the clock when a charge reading
+  is available. They update on the minute and turn red below 10%.
+- The bar shows the focused app’s icon next to the title, and the window chooser
+  shows the owning app’s icon on each row. No configuration change is required.
+
 ## [0.1.0] - 2026-11-29
 
 - Rewrote the window manager with per-Desktop stack and two-column layouts,

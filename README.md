@@ -39,7 +39,7 @@ are not supported. Startup discovery is best-effort: the chooser lists windows
 ## Install from a release ZIP
 
 From [GitHub Releases](https://github.com/caseneuve/10bucks/releases), download
-**`10bucks.spoon.zip`** from the `v0.1.0` release assets, not GitHub's **Source
+**`10bucks.spoon.zip`** from the release assets, not GitHub's **Source
 code** ZIP. The release ZIP already contains both native modules. If the asset
 isn't available, [build from source](#build-and-install-from-source).
 

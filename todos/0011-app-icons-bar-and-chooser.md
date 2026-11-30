@@ -1,6 +1,6 @@
 ---
 title: Show application icons in the status bar and window chooser
-status: in_progress
+status: done
 priority: medium
 type: feature
 labels: []
@@ -16,11 +16,11 @@ Operator selected default A: a 16-point full-color icon after desktop/count and 
 
 The bar represents actual focus, even for excluded popups; each chooser row represents one managed target. Derive each icon from the app it represents, not from managed selection or display-name matching.
 
-## Proposed acceptance criteria
+## Acceptance criteria
 
-- [ ] Show the actual app icon beside the bar title, after the numbers. Clear it on missing identity/image or no focus; never retain the previous app’s icon.
-- [ ] Show the owning app icon on each chooser row, including after title edits and filtering. Missing images leave usable text; row eligibility, ranking and exact-window selection stay unchanged.
-- [ ] Carry primitive bundle IDs through presentation; resolve `hs.image.imageFromAppBundle` at the native boundary. Reuse results across unchanged focus/title events and repeated rows/query edits, not an image lookup per keystroke.
+- [x] Show the actual app icon beside the bar title, after the numbers. Clear it on missing identity/image or no focus; never retain the previous app’s icon.
+- [x] Show the owning app icon on each chooser row, including after title edits and filtering. Missing images leave usable text; row eligibility, ranking and exact-window selection stay unchanged.
+- [x] Carry primitive bundle IDs through presentation; resolve `hs.image.imageFromAppBundle` at the native boundary. Reuse results across unchanged focus/title events and repeated rows/query edits, not an image lookup per keystroke.
 
 ## Affected files
 
@@ -32,4 +32,4 @@ GIVEN two managed windows of app A and a window of B, WHEN filtering the chooser
 
 ## Discussion notes
 
-Confirm size and spacing on both surfaces with pixels in light and dark appearance. Keep native image objects out of reducer state.
+Operator accepted the six-point title gap and live-tested the corrected chooser. Native guest checks covered row images, exact selection and zero icon reads through first open and filtering. Integrated in afcfbbb.

@@ -1,6 +1,6 @@
 ---
 title: Keep the window count visible before long titles
-status: in_progress
+status: done
 priority: high
 type: bug
 labels: []
@@ -12,14 +12,14 @@ blocks: []
 
 ## Context
 
-The operator approved the prefix `1 [2] · (2/3) Window title`. Final acceptance requires a live check on a notched display.
+The operator approved the prefix `1 [2] · (2/3) Window title`. Operator live-tested the change; integrated in 75afa61.
 
 Desktop positions already precede the title, but the available window position/count follows it in the same tail-truncated field. On a notched display the camera can hide the count.
 
-## Proposed acceptance criteria
+## Acceptance criteria
 
-- [ ] Format the left text as `1 [2] · (2/3) Window title`; retain actual-title fallback and existing count semantics (BAR-003–005).
-- [ ] Keep the 32-point height, alignment and separate clock (BAR-008). No notch detection or new screen queries.
+- [x] Format the left text as `1 [2] · (2/3) Window title`; retain actual-title fallback and existing count semantics (BAR-003–005).
+- [x] Keep the 32-point height, alignment and separate clock (BAR-008). No notch detection or new screen queries.
 
 ## Affected files
 
