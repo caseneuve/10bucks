@@ -598,7 +598,36 @@ function Host:_checkRetainedApplications()
   return current()
 end
 
+function Host:_cancelActivationFocus()
+  local pending = self.activationFocus
+  self.activationFocus = nil
+  if pending and pending.timer then pending.timer:stop() end
+end
+
+function Host:_activationFocus(app)
+  if self.activationFocus and self.activationFocus.app == app then return end
+  self:_cancelActivationFocus()
+  local pending = { app = app }
+  self.activationFocus = pending
+  local function reconcile(attempt)
+    self:observeFocus(nil, nil, nil, attempt > 0 and pending or nil)
+    if self.activationFocus ~= pending then return end
+    if attempt == 6 or not (self.hs.timer and self.hs.timer.doAfter) then
+      self:_cancelActivationFocus(); return
+    end
+    local timer
+    timer = self.hs.timer.doAfter(math.min(0.1 * 2^attempt, 0.5), function()
+      if self.activationFocus ~= pending or pending.timer ~= timer then return end
+      pending.timer = nil
+      reconcile(attempt + 1)
+    end)
+    pending.timer = timer
+  end
+  reconcile(0)
+end
+
 function Host:subscribeApplications(callback)
+  self:_cancelActivationFocus()
   local generation, owner = self.generation, {}
   self.applicationCallback, self.applicationOwner = callback, owner
   local watcher = self.hs.application.watcher.new(function(_, event, app)
@@ -620,10 +649,9 @@ function Host:subscribeApplications(callback)
         end
       end
     elseif event == self.hs.application.watcher.activated then
-      -- Application activation is not proof that its payload/window is globally
-      -- focused; use the same global actual-focus boundary as AX callbacks.
-      self:observeFocus()
+      self:_activationFocus(app)
     elseif event == self.hs.application.watcher.terminated then
+      if self.activationFocus and self.activationFocus.app == app then self:_cancelActivationFocus() end
       local record = self.appResources[pid]
       -- A deferred presentation may be a different same-PID source from the
       -- accepted app record. End only that presentation; never fan out a PID
@@ -656,7 +684,10 @@ function Host:subscribeApplications(callback)
     if self.applicationOwner == owner then self.applicationCallback, self.applicationOwner = nil, nil end
   end
   return { detach = function()
-    if self.applicationOwner == owner then self.applicationCallback, self.applicationOwner = nil, nil end
+    if self.applicationOwner == owner then
+      self:_cancelActivationFocus()
+      self.applicationCallback, self.applicationOwner = nil, nil
+    end
     subscription.detach()
   end }
 end
@@ -1028,6 +1059,7 @@ function Host:stop()
   if not self.started then return self end
   self.started = false; self.generation = self.generation + 1
   self.applicationCallback, self.applicationOwner = nil, nil
+  self:_cancelActivationFocus()
   self:_cancelValidity()
   if self.startupTimer then pcall(self.startupTimer.stop, self.startupTimer); self.startupTimer = nil end
   if self.discoveryJob then call(self.discoveryJob, "cancel"); self.discoveryJob = nil end
@@ -1193,7 +1225,7 @@ end
 function Host:_checkPreviousFocus()
   local id = self.presentationId
   local record = id and self.handles[id]
-  if record and record.handle == self.presentationWindow then self:_checkWindowValidity(id, record) end
+  if record and record.handle == self.presentationWindow then return self:_checkWindowValidity(id, record) end
 end
 
 function Host:_sessionAllowsValidity()
@@ -1217,7 +1249,8 @@ function Host:_checkWindowValidity(id, record, provisional, closeRecovery)
   local extended = closeRecovery and call(element, "setTimeout", recoveryTimeout)
   local ok, valid = pcall(element.isValid, element)
   if extended then call(element, "setTimeout", peerTimeout) end
-  if not ok or valid ~= false then return ok and valid == true end
+  if not ok or type(valid) ~= "boolean" then return nil end
+  if valid then return true end
   if not self:_sessionAllowsValidity() then return end
   record.checkingValidity = true
   local emitted, failure = pcall(self.windowCallback, { kind = "destroyed", id = id,
@@ -1255,15 +1288,15 @@ local function readFocusedWindow(hs)
   return window ~= nil, window
 end
 
-function Host:observeFocus(expectedId, mainPid, expectedRecord)
+function Host:observeFocus(expectedId, mainPid, expectedRecord, activationRetry)
   -- A close can omit AX destruction yet leave an invalid exact AX resource.
   -- Reduce that fact before macOS fallback focus can redirect source recovery.
-  if expectedId == nil and not mainPid and self.windowCallback then self:_checkPreviousFocus() end
+  if not activationRetry and expectedId == nil and not mainPid and self.windowCallback then self:_checkPreviousFocus() end
   self:_record("targetedFocusQueries")
   local ok, known, focused = pcall(readFocusedWindow, self.hs)
   if not ok or not known or not self.windowCallback then return false end
   if focused == nil then
-    if expectedId ~= nil or mainPid then return false end
+    if activationRetry or expectedId ~= nil or mainPid then return false end
     self:_observePresentation(nil, nil, nil, nil)
     self:_cancelValidity()
     self.windowCallback({ kind = "focus" }); return true
@@ -1277,6 +1310,10 @@ function Host:observeFocus(expectedId, mainPid, expectedRecord)
   if expectedId ~= nil and actualId ~= expectedId then return false end
   if expectedRecord and (focused ~= expectedRecord.handle or self.handles[actualId] ~= expectedRecord) then return false end
   local app = call(focused, "application")
+  if activationRetry then
+    if activationRetry.app ~= app then return false end
+    if self:_checkPreviousFocus() == false or self.activationFocus ~= activationRetry then return false end
+  end
   local pid = call(app, "pid")
   if mainPid and mainPid ~= pid then return false end
   -- App acceptance is independent from a same-ID window conflict. BAR needs
@@ -1286,6 +1323,7 @@ function Host:observeFocus(expectedId, mainPid, expectedRecord)
   local tabGroup, tabOwners
   if record then tabGroup, tabOwners = self:_tabFacts(actualId, record, false, mainPid ~= nil) end
   if mainPid and tabGroup == nil and not tabOwners then return false end
+  if self.activationFocus and self.activationFocus.app == app then self:_cancelActivationFocus() end
   self:_observePresentation(focused, actualId, pid, app)
   local fullscreen = call(focused, "isFullScreen")
   self.windowCallback({ kind = "focus", id = actualId, title = call(focused, "title"),

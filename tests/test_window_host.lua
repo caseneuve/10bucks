@@ -50,7 +50,7 @@ local function fake()
       f.focusedWindowQueries = f.focusedWindowQueries + 1
       if f.focusedApplicationError then return nil, "AX error" end
       if not f.noFocusedApplication then return focusedApplication() end
-    end } end }, spaces = { windowsForSpace = function() f.membershipQueries = f.membershipQueries + 1; return f.members end, windowSpaces = function() f.ownerQueries = f.ownerQueries + 1; return f.owners end, spaceType = function() return f.spaceType or "user" end }, application = { runningApplications = function() return { app } end, watcher = { new = function(callback) f.lifecycle = watcher(callback); return f.lifecycle end, terminated = 3, hidden = 4, unhidden = 5, launched = 2, activated = 5 } } }
+    end } end }, spaces = { windowsForSpace = function() f.membershipQueries = f.membershipQueries + 1; return f.members end, windowSpaces = function() f.ownerQueries = f.ownerQueries + 1; return f.owners end, spaceType = function() return f.spaceType or "user" end }, application = { runningApplications = function() return { app } end, watcher = { new = function(callback) f.lifecycle = watcher(callback); return f.lifecycle end, terminated = 3, hidden = 4, unhidden = 5, launched = 2, activated = 6 } } }
   f.hs.axuielement.applicationElement = function(a) return { setTimeout = function(self) return self end,
     attributeValue = function(_, key) assert(key == "AXHidden"); return a:isHidden() end } end
   f.hs.spaces.allSpaces = function() return { d = { 9 } } end
@@ -113,7 +113,108 @@ local function discoveryFixture()
   return f, host, job, events, timers, complete, b, callback
 end
 
+local function activationFixture()
+  local f, app = fake()
+  local host = Host.new(f.hs, { regularSpaceId = 9 }):start()
+  local events, timers = {}, {}
+  f.hs.timer = { doAfter = function(delay, cb)
+    local t = { delay = delay, callback = cb, stop = function(self) self.stopped = true end }
+    timers[#timers + 1] = t; return t
+  end }
+  host.windowCallback = function(e) events[#events + 1] = e end
+  host:subscribeApplications(function() end)
+  local peer = setmetatable({ pid = function() return 8 end }, { __index = app })
+  local dest = setmetatable({ id = function() return 10 end, application = function() return peer end }, { __index = f.window })
+  local function activate(a) f.lifecycle.callback(nil, f.hs.application.watcher.activated, a) end
+  return f, host, app, peer, dest, activate, events, timers
+end
+
+local function activateFromManagedSource(f, host, peer, activate)
+  assert(host:subscribeWindow(f.window, host.windowCallback))
+  local source = host.handles[9]
+  host:enableManaged(9, source.lease)
+  source.element.isValid = function() return true end
+  f.focusedWindow = f.window
+  assert(host:observeFocus())
+  activate(peer) -- global focus still reports the managed source
+  return source
+end
+
 return {
+  ["FOCUS-006 WIN-004: uncertain previous validity does not hide a confirmed activation match"] = function()
+    for _, isValid in ipairs({ function() return nil end, function() error("AX error") end }) do
+      local f, host, _, peer, dest, activate, events, timers = activationFixture()
+      local source = activateFromManagedSource(f, host, peer, activate)
+      local before = #events
+      source.element.isValid = isValid
+      f.focusedWindow = dest; timers[1].callback()
+      assert(host.handles[9] == source and host.managedObservers[9] and source.active)
+      assert(#events == before + 1 and events[#events].kind == "focus" and events[#events].id == 10)
+      assert(#timers == 1); host:stop()
+    end
+  end,
+  ["FOCUS-006 COL-005: synchronous close recovery invalidates a retry's pre-close focus sample"] = function()
+    local f, host, _, peer, dest, activate, events, timers = activationFixture()
+    local source = activateFromManagedSource(f, host, peer, activate)
+    local survivor = setmetatable({ id = function() return 11 end,
+      focus = function(self) f.focusedWindow = self end }, { __index = f.window })
+    local publish, before = host.windowCallback, #events
+    host.windowCallback = function(event)
+      publish(event)
+      if event.kind == "destroyed" then
+        assert(event.id == 9 and event.resource == source.lease)
+        host:releaseWindow(event.id, event.resource)
+        assert(host:focus(survivor)) -- recovery confirms a different window before the callback returns
+      end
+    end
+    source.element.isValid = function() return false end
+    f.focusedWindow = dest; timers[1].callback()
+    assert(not host.handles[9] and #events == before + 2 and events[before + 1].kind == "destroyed")
+    assert(events[#events].kind == "focus" and events[#events].id == 11 and host.presentationWindow == survivor)
+    host:stop()
+  end,
+  ["FOCUS-006 PERF-002: Space arrival during an AX gap preserves the remaining activation retries"] = function()
+    local f, host, _, peer, dest, activate, events, timers = activationFixture()
+    host:setContext({ displayId = "d", nativeSpaceId = 8, nativeSpaceType = "fullscreen" })
+    f.noFocusedApplication = true; activate(peer)
+    assert(#events == 1 and events[1].kind == "focus" and not events[1].id)
+    local elapsed = 0
+    for i = 1, 6 do
+      elapsed = elapsed + timers[i].delay
+      f.noFocusedApplication = elapsed <= 0.641
+      f.focusedWindow = elapsed < 2.040 and f.window or dest
+      activate(peer) -- duplicate notification cannot restart/extend the attempt
+      timers[i].callback()
+      if i == 2 then -- arrival after the +100/+300ms misses, before AX settles
+        host:setContext({ displayId = "d", regularSpaceId = 9, nativeSpaceId = 9, nativeSpaceType = "user" })
+        assert(host:observeFocus() and #events == 2 and not events[2].id)
+        assert(#timers == 3 and not timers[3].stopped, "arrival must neither cancel nor restart the backoff")
+      end
+    end
+    assert(#events == 3 and events[3].id == 10 and #timers == 6 and f.focusedWindowQueries == 8)
+    assert(f.focusRequests == 0)
+    activate(peer); assert(#timers == 6, "already focused; no retry")
+    host:stop()
+  end,
+  ["FOCUS-006 PERF-002: supersession and independent AX confirmation retire queued retries"] = function()
+    local f, host, app, peer, _, activate, events, timers = activationFixture()
+    host:_attachApp(app, host.windowCallback)
+    f.focusedWindow = f.window; activate(peer)
+    assert(events[1].id == 9, "activation payload is not global focus")
+    host:setContext({ regularSpaceId = 11 })
+    f.focusedWindow = nil; activate(app) -- new activation on arrival supersedes the old app
+    assert(timers[1].stopped and #timers == 2)
+    f.focusedWindow = f.window; f.appWatchers[1].callback(f.window, "AXFocusedWindowChanged")
+    assert(events[#events].id == 9 and timers[2].stopped)
+    local queries = f.focusedWindowQueries
+    timers[1].callback(); timers[2].callback()
+    assert(f.focusedWindowQueries == queries and #timers == 2)
+    activate(peer)
+    for i = 3, 8 do timers[i].callback() end
+    assert(#timers == 8 and #events == 4, "unresolved retries must expire without publication")
+    activate(peer); host:stop(); assert(timers[9].stopped)
+    queries = f.focusedWindowQueries; timers[9].callback(); assert(f.focusedWindowQueries == queries)
+  end,
   ["COL-007 STATE-004: order only joins current exact managed resources in the destination Space"] = function()
     local f, _, element = fake()
     local registry = Registry.new()
@@ -1262,7 +1363,7 @@ return {
     host:probeReadiness(9, function(metadata) assert(metadata == nil) end)
     local lifecycleCount, scansBeforeLaunch = #events, f.scans
     f.focusedWindow, f.fullscreen = f.window, false
-    f.lifecycle.callback(nil, 5, app)
+    f.lifecycle.callback(nil, f.hs.application.watcher.activated, app)
     assert(events[#events].kind == "focus" and events[#events].id == 9)
     lifecycleCount = #events
     f.lifecycle.callback(nil, 2, app)
