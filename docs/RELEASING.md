@@ -34,6 +34,4 @@ Pushing that tag starts the `Release Spoon` GitHub Actions workflow. It checks
 that the tag and `VERSION` agree, builds and validates the archive, then creates
 the GitHub Release with `10bucks.spoon.zip` attached. Do not create the GitHub Release manually.
 
-A user can download the attached ZIP, uncompress it if necessary, and
-double-click `10bucks.spoon` in Finder; Hammerspoon installs it into
-`~/.hammerspoon/Spoons/`.
+For user instructions, see [Install from a release ZIP](../README.md#install-from-a-release-zip) or [Upgrade](../README.md#upgrade). Both procedures require Hammerspoon to be fully quit before replacing the Spoon.

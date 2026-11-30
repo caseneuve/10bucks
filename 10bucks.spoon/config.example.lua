@@ -1,22 +1,25 @@
 -- Keyboard-first layout, focus, and regular-desktop commands.
 -- Digits focus existing positions only. createDesktop appends one desktop and focuses it.
--- Before switching from stable, copy the built-in display UUID from the approved
--- switch preflight into this value. Do not commit a machine-specific UUID.
+-- With external displays disconnected, run hs.screen.mainScreen():getUUID()
+-- in the Hammerspoon Console and put the result below.
 local hyper = { "cmd", "alt", "ctrl", "shift" }
 return {
   builtInDisplayUUID = "REPLACE-WITH-VERIFIED-BUILT-IN-DISPLAY-UUID",
-  -- First match wins; bundleID/title are exact, titlePrefix is literal and case-sensitive.
-  -- Empty titlePrefix matches every known title; unavailable titles defer. No predicates/patterns.
+  -- Rules apply after standard window eligibility checks. First match wins;
+  -- bundleID/title are exact and titlePrefix is literal (all case-sensitive).
+  -- An unknown field defers a rule that could still match. An empty titlePrefix
+  -- matches any known title. Actions: manage, exclude, nativeFullscreenOnCreate.
   rules = {
     -- { match = { bundleID = "com.example.App", titlePrefix = "Utility: " }, action = "exclude" },
-    -- Only AX creation can trigger fullscreen. If discovery has already adopted
-    -- a window before its creation notification arrives, it stays managed normally.
+    -- Request fullscreen only when first admitted from an AX creation event.
+    -- Existing or already-admitted windows stay managed without a new request.
     -- { match = { bundleID = "com.example.App" }, action = "nativeFullscreenOnCreate" },
   },
   -- Both layouts: points on all outer sides (top below usable area), once between columns.
   -- Finite and nonnegative; clamped to fit, allowing zero-sized frames at extremes.
   -- Ratio divides the window width remaining after gaps (two columns subtract 3 gaps).
   columnGap = 0,
+  -- Set any binding to false to disable it; omitted bindings use the defaults.
   hotkeys = {
     cycleLayout = { hyper, "space" },
     focusLeftGroup = { hyper, "h" },
@@ -24,14 +27,14 @@ return {
     focusPrevious = { hyper, "k" },
     focusNext = { hyper, "j" },
     focusManagedPrevious = { hyper, "'" },
-    chooseWindow = { hyper, "w" }, -- discovered managed rows; restoration/fullscreen selection deferred
+    chooseWindow = { hyper, "w" }, -- search discovered windows, including eligible minimized and fullscreen windows
     moveFocusedToOtherGroup = { hyper, "o" },
     swapGroups = { hyper, "g" },
     resizeLeft = { hyper, "[" },
     resizeRight = { hyper, "]" },
     resetRatio = { hyper, "=" },
     reflow = { hyper, "r" },
-    createDesktop = { hyper, "d" }, -- configurable; false disables this binding
+    createDesktop = { hyper, "d" },
     focusDesktop1 = { hyper, "1" },
     focusDesktop2 = { hyper, "2" },
     focusDesktop3 = { hyper, "3" },

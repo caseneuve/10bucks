@@ -1,27 +1,43 @@
-# Exact-resource AX worker
+# Native modules
 
-Required for the focused silent-close safety seam. One production implementation;
-no synchronous polling fallback or test delay.
+Both arm64 modules are required at startup. They run inside Hammerspoon, not
+as separate helpers:
 
-On the supported Apple Silicon host with Hammerspoon 1.1.1 installed:
+- `ax_validity.so` checks the original Accessibility (AX) resource of the focused
+  managed window on a regular Desktop for a missed close. A serial worker reads
+  `AXRole` and posts results to a bounded mailbox. An invalid result must be
+  reconfirmed on the same resource in a usable session before removal; other
+  failures are not proof of destruction. The module also issues explicit
+  unminimize requests off the Lua thread.
+- `regular_discovery.so` supplies WindowServer inventory at startup and runs one
+  bounded worker to resolve candidates missed by ordinary startup enumeration.
+  It uses private macOS AX remote-token and window-ID APIs; both modules rely
+  on Hammerspoon's internal AX userdata format. These interfaces can change
+  with macOS or Hammerspoon updates.
+
+If either module cannot load or initialize, 10bucks does not start. If startup
+inventory is unavailable or candidate resolution fails (including missing
+private symbols), discovery can be partial: confirmed windows remain usable and
+normal Desktop visits and lifecycle events continue discovery. An unresolved or
+missing inventory row is not evidence that a window closed. There is no
+synchronous fallback for the native worker scan.
+
+## Build and restart
+
+The release ZIP includes both binaries. To build them from the repository root
+on Apple Silicon macOS 26.x, install Xcode Command Line Tools and Hammerspoon
+1.1.1 in `/Applications` (the build uses its LuaSkin headers), then run:
 
 ```sh
 ./10bucks.spoon/native/build.sh
 ```
 
-Requires Xcode Command Line Tools/clang and installed LuaSkin headers. Produces
-ignored `native/build/ax_validity.so`; functional runner builds and snapshots it
-before launch. Build failure must be resolved before loading the candidate.
+This writes `10bucks.spoon/native/build/{ax_validity,regular_discovery}.so`.
+`./scripts/package-spoon.sh` instead builds both in a clean staging copy and
+includes them in `dist/10bucks.spoon.zip`. See [release packaging](https://github.com/caseneuve/10bucks/blob/master/docs/RELEASING.md).
 
-The bridge retains the original Hammerspoon AX resource, queries AXRole on one
-serial worker, and publishes primitive results through a bounded mailbox. Only
-InvalidUIElement authorizes normalized removal. Lua/reducer work stays on main.
-
-The native image is pinned for the Hammerspoon process lifetime with public
-RTLD_NODELETE to protect in-flight worker code across Lua reload. Stop cancels and
-suppresses results immediately; worker drain is asynchronous. After changing the
-native implementation, use a fresh binary path or restart Hammerspoon deliberately
-rather than overwrite an image already loaded from the same path. Do not edit a
-frozen binary/source behind a running candidate.
-
-Evidence/qualifications: `docs/pocs/017-asynchronous-exact-ax-validity.md`.
+Both images are pinned for the Hammerspoon process lifetime with
+`RTLD_NODELETE`. Stop cancels work and discards stale results, but an in-flight
+call can finish after stop. Quit Hammerspoon completely before rebuilding or
+replacing a loaded Spoon, then reopen it. Reload Config does not unload the
+native images.

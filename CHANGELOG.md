@@ -2,15 +2,23 @@
 
 All notable changes to 10bucks are documented in this file.
 
-The project uses UTC date versions in the form `YYYY.MM.DD`. Pre-releases
-append `-alpha.N`, for example `2026.08.22-alpha.1`; a second stable release
-on the same date appends `.N`, for example `2026.08.22.2`.
+The rewritten engine uses `MAJOR.MINOR.PATCH`. Earlier alpha releases
+retain their original date-based versions.
 
-## [Unreleased]
+## [0.1.0] - 2026-11-29
 
-### Added
-
-- Added `fullscreenRules` to open newly created matching windows in native macOS fullscreen.
+- Rewrote the window manager with per-Desktop stack and two-column layouts,
+  separate previous-window and previous-Space commands, and dedicated Desktop
+  creation. Layout state is not saved across restarts.
+- The window chooser searches discovered windows across Spaces, including
+  eligible minimized and native-fullscreen windows. Startup discovery is
+  best-effort, not a complete inventory.
+- The release ZIP bundles both native modules for Apple Silicon. Quit
+  Hammerspoon completely before replacing an installed Spoon.
+- **Breaking config change:** Start from the new example and set your built-in
+  display UUID. Use ordered `rules` for management, exclusions, and
+  `nativeFullscreenOnCreate` instead of the old `fullscreenRules` setting.
+  See the [upgrade instructions](README.md#upgrade).
 
 ## [2026.08.26-alpha.1] - 2026-08-26
 
