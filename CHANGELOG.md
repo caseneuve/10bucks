@@ -5,10 +5,10 @@ All notable changes to 10bucks are documented in this file.
 The rewritten engine uses `MAJOR.MINOR.PATCH`. Earlier alpha releases
 retain their original date-based versions.
 
-## [Unreleased] (planned 0.2.1)
+## [0.2.1] - 2026-11-30
 
-- A small lightning bolt appears beside the battery icon while the battery is
-  charging, not merely when the Mac is plugged in.
+- A small lightning bolt beside the battery icon indicates active charging, not
+  just AC power. It updates on the same minute tick as the battery percentage.
 
 ## [0.2.0] - 2026-11-30
 
