@@ -43,8 +43,11 @@ return {
   ["BAR-003 BAR-004 BAR-005: semantic view formats actual unmanaged/no-focus presentation and coordinator status"] = function()
     local context = { displayId = "built-in", barFrame = { x = 0, y = 0, w = 400, h = 32 }, regularSpaceId = "b", regularPositions = { "a", "b" } }
     local view = Bar.view({ context = context, layout = "columns", status = { position = 2, count = 3 }, actual = { id = "popup", title = "Popup" }, timestamp = 0.25 })
-    local presentation = Bar.format(view)
-    assert(presentation.elements[4].text == "1 [2] · Popup  (2/3) ")
+    assert(Bar.format(view).elements[4].text == "1 [2] · (2/3) Popup")
+    view.actual.title = ("é"):rep(100)
+    assert(Bar.format(view).elements[4].text == "1 [2] · (2/3) " .. ("é"):rep(89) .. "…")
+    view.actual.title, view.actual.applicationName = "", "Window app"
+    assert(Bar.format(view).elements[4].text == "1 [2] · (2/3) Window app")
     view.actual.applicationPid = 7
     local retained = Bar.reduceActual(view.actual, { type = "ApplicationTerminated", pid = 8 })
     assert(retained.id == "popup")
@@ -54,7 +57,7 @@ return {
     local exited = Bar.reduceActual(entered, { type = "WindowExitedNativeFullscreen", id = "popup" })
     assert(Bar.view({ context = context, actual = exited, timestamp = 0 }).visible)
     local noFocus = Bar.reduceActual(view.actual, { type = "ActualFocusChanged" })
-    assert(Bar.format(Bar.view({ context = context, actual = noFocus, timestamp = 0 })).elements[4].text:find("No focused window", 1, true))
+    assert(Bar.format(Bar.view({ context = context, actual = noFocus, timestamp = 0 })).elements[4].text == "1 [2] · (0/0) No focused window")
   end,
   ["BAR-004 LIFE-001: stale window, presentation, and app resources cannot replace actual presentation"] = function()
     local actual = Bar.reduceActual({}, { type = "ActualFocusChanged", id = 9, title = "Current", applicationPid = 7,

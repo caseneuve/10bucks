@@ -1,6 +1,6 @@
 ---
 title: Keep the window count visible before long titles
-status: open
+status: in_progress
 priority: high
 type: bug
 labels: []
@@ -12,7 +12,7 @@ blocks: []
 
 ## Context
 
-**Preliminary — discuss with the operator before implementation.**
+The operator approved the prefix `1 [2] · (2/3) Window title`. Final acceptance requires a live check on a notched display.
 
 Desktop positions already precede the title, but the available window position/count follows it in the same tail-truncated field. On a notched display the camera can hide the count.
 
@@ -31,4 +31,4 @@ GIVEN a notched display and a long focused title, WHEN focus changes to that win
 
 ## Discussion notes
 
-Suggested first release cleanup; confirm the prefix and separators.
+This change only reorders the existing text; it does not detect or measure a camera cutout.

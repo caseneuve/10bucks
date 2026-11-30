@@ -83,7 +83,7 @@ function Bar.format(view)
   local elements = { { type = "rectangle", action = "fill", frame = { x = 0, y = 0, w = view.frame.w, h = HEIGHT }, fillColor = palette.background } }
   for _, item in ipairs(icon(view.layout, palette.text)) do elements[#elements + 1] = item end
   elements[#elements + 1] = { type = "text", frame = { x = 34, y = TOP_PADDING + CONTENT_OFFSET, w = math.max(0, clockX - 46), h = contentHeight },
-    text = desktopText(view) .. truncate(title(view.actual), 90) .. "  (" .. (view.position or 0) .. "/" .. view.count .. ") ", textColor = palette.text, textFont = "Menlo", textSize = 13, textLineBreak = "truncateTail" }
+    text = desktopText(view) .. "(" .. (view.position or 0) .. "/" .. view.count .. ") " .. truncate(title(view.actual), 90), textColor = palette.text, textFont = "Menlo", textSize = 13, textLineBreak = "truncateTail" }
   elements[#elements + 1] = { type = "text", frame = { x = clockX, y = TOP_PADDING + CONTENT_OFFSET, w = 168, h = contentHeight }, text = os.date("%a, %d %b, %H:%M", math.floor(view.timestamp)), textColor = palette.text, textFont = "Menlo", textSize = 13, textAlignment = "right" }
   return { displayId = view.displayId, spaceId = view.activeSpaceId, frame = frame(view.frame), visible = view.visible, elements = elements }
 end
