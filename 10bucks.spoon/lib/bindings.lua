@@ -3,6 +3,7 @@ local Bindings = {}
 
 local actions = {
   cycleLayout = "CycleLayout",
+  chooseLayout = "ChooseLayout",
   focusLeftGroup = "FocusLeftGroup",
   focusRightGroup = "FocusRightGroup",
   focusPrevious = "FocusPrevious",
@@ -14,9 +15,10 @@ local actions = {
   resizeLeft = { type = "ResizeRatioDelta", delta = -0.05 },
   resizeRight = { type = "ResizeRatioDelta", delta = 0.05 },
   resetRatio = "ResetRatio",
-  reflow = "Reflow",
-  createDesktop = "CreateRegularDesktop",
+  reflow = "ResizeModeOrReflow",
+  desktopMode = "DesktopMode",
   focusPreviousDesktop = "FocusPreviousDesktop",
+  focusNextDisplay = "FocusNextDisplay",
   focusNextDesktop = { type = "FocusRelativeRegular", delta = 1 },
   focusPreviousDesktopPosition = { type = "FocusRelativeRegular", delta = -1 },
 }

@@ -9,9 +9,10 @@ as separate helpers:
   reconfirmed on the same resource in a usable session before removal; other
   failures are not proof of destruction. The module also issues explicit
   unminimize requests off the Lua thread.
+- `space_empty.so` checks whether Space members are known system surfaces before deletion. It is separate from the discovery worker, whose native image stays loaded across Hammerspoon reloads.
 - `regular_discovery.so` supplies WindowServer inventory at startup and runs one
   bounded worker to resolve candidates missed by ordinary startup enumeration.
-  It uses private macOS AX remote-token and window-ID APIs; both modules rely
+  It uses private macOS AX remote-token and window-ID APIs. These modules rely
   on Hammerspoon's internal AX userdata format. These interfaces can change
   with macOS or Hammerspoon updates.
 
@@ -32,11 +33,13 @@ on Apple Silicon macOS 26.x, install Xcode Command Line Tools and Hammerspoon
 ./10bucks.spoon/native/build.sh
 ```
 
-This writes `10bucks.spoon/native/build/{ax_validity,regular_discovery}.so`.
-`./scripts/package-spoon.sh` instead builds both in a clean staging copy and
+This writes `10bucks.spoon/native/build/{ax_validity,regular_discovery,exact_focus,space_empty}.so`.
+`exact_focus.so` makes a synchronous focus request for one validated AX window, PID and WindowServer window ID. It uses private SkyLight calls (sequence adapted from yabai, see `LICENSE.yabai.txt`); it does not install or require yabai. An unavailable symbol or failed call is not a reason to fall back to application-wide activation.
+
+`./scripts/package-spoon.sh` instead builds the modules in a clean staging copy and
 includes them in `dist/10bucks.spoon.zip`. See [release packaging](https://github.com/caseneuve/10bucks/blob/master/docs/RELEASING.md).
 
-Both images are pinned for the Hammerspoon process lifetime with
+The two worker images are pinned for the Hammerspoon process lifetime with
 `RTLD_NODELETE`. Stop cancels work and discards stale results, but an in-flight
 call can finish after stop. Quit Hammerspoon completely before rebuilding or
 replacing a loaded Spoon, then reopen it. Reload Config does not unload the

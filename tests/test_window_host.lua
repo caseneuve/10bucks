@@ -1231,6 +1231,8 @@ return {
     f.actual = { x = 3, y = 0, w = 10, h = 10 }
     host:execute({ intent }); assert(f.frameReads == 2 and f.writes == 1 and f.ownerQueries == owners + 1)
     host:execute({ intent }); assert(f.frameReads == 3 and f.writes == 1 and f.ownerQueries == owners + 1)
+    intent.frame = { x = 0.5, y = 0, w = 10.75, h = 10 }
+    host:execute({ intent }); assert(f.writes == 1, "settled native rounding is not drift")
     assert(typeQueries == 0, "frame gate must reuse regular context")
     host:stop()
   end,

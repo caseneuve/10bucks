@@ -144,6 +144,8 @@ function Windows:_readyTransaction(observation, generation)
     if provisional then self:_emit({ type = "ProvisionalUnavailable", id = event.id, resource = event.resource }) end
     return event.decision.reason == "await-creation" and "await-creation" or "uncertain"
   end
+  local placement = self.native.placeCreated and self.native.placeCreated(event, observation.handle)
+  if placement == "uncertain" then return placement end
   local retained, created = nil, false
   if observation.handle ~= nil then
     retained, created = self:_retain(event.id, observation.handle, event.application.pid, observation.resource, observation.appResource, generation)
@@ -218,6 +220,7 @@ function Windows:_readyTransaction(observation, generation)
   if event.fromProvisional and event.decision.action == "manage" and self.native.focusPromoted then
     self.native.focusPromoted(event)
   end
+  if placement then self.native.finishPlacement(placement,event,observation.handle) end
   if event.decision.action == "provisional" then return "provisional" end
   return event.decision.action == "exclude" and "excluded" or true
 end
@@ -316,7 +319,7 @@ function Windows:_window(observation, generation)
       -- Tabs may change native ID without AXWindowCreated. Readiness must carry
       -- the selection and peer availability together, before focus projection.
       if observation.tabGroup and not entry then self:_probe(observation.id, generation) end
-      self:_emit({ type = "ActualFocusChanged", id = observation.id,
+      self:_emit({ type = "ActualFocusChanged", id = observation.id, displayId = observation.displayId,
         title = type(observation.title) == "string" and observation.title or nil,
         applicationName = type(observation.applicationName) == "string" and observation.applicationName or nil,
         bundleID = type(observation.bundleID) == "string" and observation.bundleID or nil,

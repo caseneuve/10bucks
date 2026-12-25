@@ -4,7 +4,7 @@
 
 ## 1. Design goal
 
-10bucks is a small, opinionated, keyboard-first tiling window manager. The MVP targets one built-in display on the current Apple Silicon corporate Mac. It should feel immediate, remain correct under asynchronous macOS events, and be easy to extend along probable seams without accumulating compatibility layers.
+10bucks is a small, opinionated, keyboard-first tiling window manager. The original MVP targets one built-in display. The extended-display target keeps layouts per native Space, not per monitor: topology determines the owning work area, while native keyboard focus determines the recipient of local commands. It should feel immediate, remain correct under asynchronous macOS events, and be easy to extend along probable seams without accumulating compatibility layers.
 
 The central design rule is:
 
@@ -342,7 +342,7 @@ Responsibilities:
 
 It does not own layout state, stable labels, or persisted ID-to-number maps. Position changes update shortcuts and bar labels without moving per-Space layout state or changing the identities in confirmed desktop history.
 
-The current user-approved delivery order is recorded in [`development-roadmap.md`](development-roadmap.md): switching, creation, then configured rules and the remaining user features. **Keyboard move-to-desktop without following and desktop deletion are deferred** (2026-10-11). The future movement contract remains specified: keyboard movement stays on the source desktop and uses focused-destruction recovery there; confirmed destination admission tiles the window without destination focus. When reactivated, do not implement movement by temporarily activating the destination or silently postponing tiling until a visit; the native boundary needs narrow evidence first.
+The current user-approved delivery order is recorded in [`development-roadmap.md`](development-roadmap.md): switching, creation, then configured rules and the remaining user features. **DESKTOP mode** now owns send without following and empty-only deletion: keyboard movement stays on the source desktop and uses focused-destruction recovery there; confirmed destination admission tiles the window without destination focus. Do not implement movement by temporarily activating the destination or silently postponing tiling until a visit; the native boundary needs narrow evidence first.
 
 For **deferred future deletion**, a previous-window destination is eligible only when its actual target Space is confirmed and differs from the source; otherwise try the next fallback without issuing an effect. If an issued destination fails to leave the source, abort rather than cascading more potentially late effects. Every path still performs the fresh final source check.
 
@@ -414,10 +414,10 @@ not part of the current implementation queue:
 - toggle native fullscreen for a managed target
 - focus numbered regular desktop 1–9
 - toggle previous confirmed native desktop (`0`)
-- **Deferred:** move focused managed regular window to an existing regular desktop without following
+- Move the focused managed regular window to an existing regular desktop without following
 - cyclic previous/next regular desktop
 - create next regular desktop
-- **Deferred:** delete empty regular desktop
+- Delete a confirmed empty regular Desktop
 - explicit reflow/synchronize
 
 Successful commands do not show alerts; the bar is feedback. Rejected/impossible commands may show one actionable error. Managed frame animations are removed.
@@ -456,7 +456,6 @@ A small in-memory diagnostic ring buffer is acceptable if a live POC shows it ma
 
 Explicitly deferred:
 
-- multiple displays
 - explicit managed floating windows
 - one-shot reload snapshot
 - CLI/skhd command adapter

@@ -33,7 +33,7 @@ end
 
 -- Native windows remain separately managed (LIFE-003, WIN-003). Layout
 -- membership describes slots; only a group's selected window gets effects.
-local function context(manager, displayId, spaceId)
+local function context(manager, spaceId)
   local ids, available, slotByWindow, windowBySlot = {}, {}, {}, {}
   for _, id in ipairs(manager.spaces[spaceId].memberIds) do
     local window = manager.windows[id]
@@ -60,8 +60,8 @@ local function context(manager, displayId, spaceId)
       if available[history[index]] then focused = history[index]; break end
     end
   end
-  return { displayId = displayId, spaceId = spaceId, members = ids, availableMembers = available,
-    slotByWindow = slotByWindow, windowBySlot = windowBySlot, focusedMemberId = focused, managedFocusHistory = history }
+  return { displayId = manager.spaces[spaceId].displayId, spaceId = spaceId, members = ids, availableMembers = available,
+    slotByWindow = slotByWindow, windowBySlot = windowBySlot, focusedMemberId = focused, actualMemberId = focusedSlot(manager.focus.actualWindow.id), managedFocusHistory = history }
 end
 
 local function selectable(layout, id)
@@ -134,9 +134,22 @@ local function fullscreenFocusable(window)
   return life and life.nativeFullscreen and not life.minimized and not life.appHidden
 end
 
-local function destinationGroup(command)
-  if command == "FocusLeftGroup" then return 1 end
-  if command == "FocusRightGroup" then return 2 end
+local function keyboardDirection(command)
+  return command == "FocusLeftGroup" or command == "FocusRightGroup" or command == "FocusNext" or command == "FocusPrevious"
+end
+
+local function coordinatorForRequest(coordinator, manager, spaceId, layout, dependencies)
+  local desired = manager.focus.desiredBySpace[spaceId]
+  if desired.pending and selectable(layout, desired.targetId) then
+    return Coordinator.reduce(coordinator, { type = "ManagedFocusObserved", memberId = layout.slotByWindow[desired.targetId] },
+      layout.members, layout, dependencies)
+  end
+  return coordinator
+end
+
+local function horizontalStep(command)
+  if command == "FocusLeftGroup" then return -1 end
+  if command == "FocusRightGroup" then return 1 end
 end
 
 local focusCommands = {
@@ -144,17 +157,17 @@ local focusCommands = {
   FocusTarget = true, MoveFocusedToOther = true, SwapGroups = true,
 }
 
-local function validateComposite(state, displayId, spaceId, dependencies)
+local function validateComposite(state, spaceId, dependencies)
   if type(state) ~= "table" or type(state.manager) ~= "table" or type(state.coordinators) ~= "table" then
     return false, "core composite state is malformed"
   end
   local valid, err = Model.validate(state.manager)
   if not valid then return false, err end
   local space = state.manager.spaces[spaceId]
-  if not space or space.displayId ~= displayId or not state.coordinators[spaceId] then
+  if not space or not state.coordinators[spaceId] then
     return false, "core scope identity is malformed"
   end
-  local layout = context(state.manager, displayId, spaceId)
+  local layout = context(state.manager, spaceId)
   return Coordinator.validate(state.coordinators[spaceId], layout.members, layout, dependencies)
 end
 
@@ -173,7 +186,7 @@ local function renameSlot(coordinator, old, new)
   return nextState
 end
 
-local function reduceComposite(current, transaction, displayId, spaceId, dependencies)
+local function reduceComposite(current, transaction, spaceId, dependencies)
   if type(transaction) ~= "table" or type(transaction.type) ~= "string" then error("core input must be a normalized event or command", 2) end
   local isCommand = transaction.type == "Command"
   -- Handled commands still project frames, even when state is unchanged.
@@ -185,8 +198,11 @@ local function reduceComposite(current, transaction, displayId, spaceId, depende
   local focusAuthority = transaction.focusAuthority ~= false
   if not isCommand then manager = Model.reduce(manager, transaction) end
   local coordinator = current.coordinators[spaceId]
-  local prior = context(before, displayId, spaceId)
-  local layout = context(manager, displayId, spaceId)
+  if transaction.type == "SpaceDisplayChanged" then
+    return { manager = manager, coordinators = current.coordinators }
+  end
+  local prior = context(before, spaceId)
+  local layout = context(manager, spaceId)
   local oldIds, newIds = prior.members, layout.members
   local oldSlot, newSlot = prior.slotByWindow[transaction.id], layout.slotByWindow[transaction.id]
   if oldSlot and newSlot and newSlot ~= oldSlot and not contains(newIds, oldSlot) and not contains(oldIds, newSlot) then
@@ -228,7 +244,7 @@ local function reduceComposite(current, transaction, displayId, spaceId, depende
     and (not observedWindow.observations.tabGroup or observedWindow.observations.tabSelected) then
     local priorDesired = before.focus.desiredBySpace[spaceId]
     if not priorDesired.pending or priorDesired.targetId == transaction.id then
-      coordinator = Coordinator.reduce(coordinator, { type = "ManagedFocusObserved", memberId = newSlot }, newIds,
+      coordinator = Coordinator.reduce(coordinator, { type = "ManagedFocusObserved", memberId = newSlot, confirmed = true }, newIds,
         layout, dependencies)
       manager = setDesired(manager, spaceId, transaction.id, false, selectedGroup(coordinator))
     end
@@ -251,7 +267,10 @@ local function reduceComposite(current, transaction, displayId, spaceId, depende
       layout, dependencies)
   end
   local outcome, commandChanged
+  local confirmed = coordinator
+  local localDirection = isCommand and transaction.keyboardLocal and keyboardDirection(transaction.name)
   if isCommand then
+    if localDirection then coordinator = coordinatorForRequest(coordinator, manager, spaceId, layout, dependencies) end
     local beforeCommand = coordinator
     if transaction.name == "FocusTarget" then
       local window = manager.windows[transaction.windowId]
@@ -282,7 +301,7 @@ local function reduceComposite(current, transaction, displayId, spaceId, depende
   local admitted = transaction.type == "WindowReady" and #newIds > #oldIds
   local bootstrapAdmission = admitted and transaction.type == "WindowReady"
     and transaction.metadata and transaction.metadata.origin == "bootstrap"
-  local directional = destinationGroup(transaction.name) ~= nil
+  local directional = horizontalStep(transaction.name) ~= nil
   local commandFocus = isCommand and commandAccepted and focusCommands[transaction.name] and (not directional or commandChanged)
   local visible = transaction.visibleWindowId
   if directional and commandFocus and selectable(layout, visible)
@@ -307,7 +326,10 @@ local function reduceComposite(current, transaction, displayId, spaceId, depende
   -- run a blanket synchronization for title callbacks: one commonly
   -- arrives between admission and native focus completion and would overwrite
   -- the newer desired selection with stale actual focus.
-  return { manager = manager, coordinators = { [spaceId] = coordinator } }, outcome
+  -- Directional requests carry their own desired target/generation. Do not
+  -- commit an unconfirmed selection: failure or expiry simply drops desire,
+  -- even when the real source was excluded and cannot reselect a member.
+  return { manager = manager, coordinators = { [spaceId] = localDirection and confirmed or coordinator } }, outcome
 end
 
 function Core.new(options)
@@ -318,22 +340,23 @@ function Core.new(options)
   if options.observeIntents ~= nil and type(options.observeIntents) ~= "function" then error("observeIntents must be a function", 2) end
   local initialManager = options.initialModelState or Model.new({ displayId = options.displayId, activeRegularSpaceId = options.regularSpaceId })
   local initial = { manager = copy(initialManager), coordinators = {} }
-  local layout = context(initial.manager, options.displayId, options.regularSpaceId)
+  local layout = context(initial.manager, options.regularSpaceId)
+  assert(layout.displayId == options.displayId, "Core display must match initial state")
   initial.coordinators[options.regularSpaceId] = options.initialCoordinatorState or Coordinator.initialState(
     layout.members, layout, options.layoutDependencies)
 
-  local core = setmetatable({ displayId = options.displayId, spaceId = options.regularSpaceId,
+  local core = setmetatable({ spaceId = options.regularSpaceId,
     workArea = copy(options.workArea), dependencies = options.layoutDependencies, observer = options.observeIntents or function() end }, Core)
   core.runtime = Runtime.new({
     initialState = initial,
-    reduce = function(state, input) return reduceComposite(state, input, core.displayId, core.spaceId, core.dependencies) end,
-    validate = function(state) return validateComposite(state, core.displayId, core.spaceId, core.dependencies) end,
+    reduce = function(state, input) return reduceComposite(state, input, core.spaceId, core.dependencies) end,
+    validate = function(state) return validateComposite(state, core.spaceId, core.dependencies) end,
     deriveIntents = function(committed, input, _, previous, outcome)
       if outcome and not outcome.handled then return {} end
       local coordinator = committed.coordinators[core.spaceId]
       local intents = {}
-      local layout = context(committed.manager, core.displayId, core.spaceId)
-      local prior = context(previous.manager, core.displayId, core.spaceId)
+      local layout = context(committed.manager, core.spaceId)
+      local prior = context(previous.manager, core.spaceId)
       local desired = committed.manager.focus.desiredBySpace[core.spaceId]
       local actualId = committed.manager.focus.actualWindow.id
       -- Presentation and duplicate readiness do not synchronize geometry. Real
@@ -376,8 +399,8 @@ function Core.new(options)
         -- width. Request close recovery before asking that window to resize.
         local closing = input.type == "WindowDestroyed" or input.type == "ApplicationTerminated"
         table.insert(intents, closing and 1 or #intents + 1, { kind = "focus", windowId = desired.targetId,
-          displayId = core.displayId, spaceId = core.spaceId, generation = desired.generation,
-          closeRecovery = closing or nil })
+          displayId = layout.displayId, spaceId = core.spaceId, generation = desired.generation,
+          closeRecovery = closing or nil, keyboardLocal = input.keyboardLocal or nil, visibleLease = input.visibleLease })
       end
       return intents
     end,
@@ -390,15 +413,17 @@ function Core.new(options)
 end
 
 function Core:groupFocusCandidates(command)
-  local destination = destinationGroup(command)
-  if not destination then return end
+  local step = horizontalStep(command)
+  if not step then return end
   local state = self.runtime:state()
-  local coordinator = state.coordinators[self.spaceId]
-  if selectedGroup(coordinator) == destination then return end
+  local layout = context(state.manager, self.spaceId)
+  local coordinator = coordinatorForRequest(state.coordinators[self.spaceId], state.manager, self.spaceId, layout, self.dependencies)
+  local plugin = self.dependencies.registry[coordinator.activeLayoutId]
+  if not plugin.neighbor then return end
   local active = coordinator.layouts[coordinator.activeLayoutId]
-  local stack = active.stacks and active.stacks[destination]
+  local destination = plugin.neighbor(active, step, layout.availableMembers)
+  local stack = active.stacks[destination]
   if not stack then return end
-  local layout = context(state.manager, self.displayId, self.spaceId)
   local ids = {}
   for _, slot in ipairs(stack.members) do
     local id = layout.windowBySlot[slot]
@@ -412,7 +437,8 @@ function Core:frameIsCurrent(intent)
   -- Projection is derived once per synchronization transaction, not once per
   -- native window effect. This cache owns no membership/selection decisions.
   local frame = self.currentFrames and self.currentFrames[intent.windowId]
-  return frame ~= nil and sameData(frame, intent.frame)
+  return intent.displayId == self:displayId() and intent.spaceId == self.spaceId
+    and frame ~= nil and sameData(frame, intent.frame)
 end
 
 function Core:submit(input)
@@ -439,13 +465,14 @@ function Core:setWorkArea(nextWorkArea)
   if type(nextWorkArea) ~= "table" or type(nextWorkArea.x) ~= "number" or type(nextWorkArea.y) ~= "number"
     or type(nextWorkArea.w) ~= "number" or type(nextWorkArea.h) ~= "number" then error("work area must be primitive geometry", 2) end
   local current = self.workArea
-  if current.x == nextWorkArea.x and current.y == nextWorkArea.y and current.w == nextWorkArea.w and current.h == nextWorkArea.h then return end
+  if current.x == nextWorkArea.x and current.y == nextWorkArea.y and current.w == nextWorkArea.w and current.h == nextWorkArea.h then return false end
   self.workArea = copy(nextWorkArea)
   self.currentFrames = nil
+  return true
 end
 function Core:status()
   local state = self.runtime:state()
-  local layout = context(state.manager, self.displayId, self.spaceId)
+  local layout = context(state.manager, self.spaceId)
   local coordinator = state.coordinators[self.spaceId]
   return Coordinator.status(coordinator, layout.availableMembers, layout, self.dependencies), coordinator.activeLayoutId
 end
@@ -463,6 +490,13 @@ function Core:chooserTabVisible(id)
   return Model.isTabRepresentative(window)
 end
 
+function Core:preferredWindowId()
+  local state = self.runtime.committedState
+  local layout = context(state.manager, self.spaceId)
+  return layout.windowBySlot[selectedId(state.coordinators[self.spaceId], layout.availableMembers)]
+end
+
+function Core:displayId() return self.runtime.committedState.manager.spaces[self.spaceId].displayId end
 function Core:state() return self.runtime:state() end
 function Core:version() return self.runtime:version() end
 

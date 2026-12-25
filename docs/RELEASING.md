@@ -13,7 +13,7 @@ or incompatible config changes. Git tags prefix the version with `v`.
    `CHANGELOG.md`.
 4. On Apple Silicon macOS 26 with Xcode Command Line Tools, Lua and Hammerspoon
    1.1.1 in `/Applications`, run the checks and build the archive. Packaging
-   compiles both native modules in a temporary copy, ignoring local builds:
+   compiles the native modules in a temporary copy, ignoring local builds:
 
    ```sh
    lua tests/run.lua

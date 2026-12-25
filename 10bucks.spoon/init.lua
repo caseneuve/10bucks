@@ -4,9 +4,10 @@ if root then package.path = root .. "?.lua;" .. root .. "?/init.lua;" .. package
 
 local Config = require("lib.config")
 local Rules = require("lib.rules")
-local Core = require("lib.core")
-local Stack = require("lib.layouts.stack")
-local Columns = require("lib.layouts.columns")
+local Spawn = require("lib.macos.spawn")
+local Send = require("lib.macos.send_window")
+local DeleteDesktop = require("lib.macos.delete_desktop")
+local Desktop = require("lib.desktop_scope")
 local Context = require("lib.macos.context")
 local Host = require("lib.macos.window_host")
 local Windows = require("lib.macos.windows")
@@ -16,10 +17,7 @@ local FocusHistory = require("lib.focus_history")
 local HandleRegistry = require("lib.macos.handle_registry")
 local Model = require("lib.model")
 local Bar = require("lib.bar")
-local NativeBar = require("lib.macos.bar")
-local Runtime = require("lib.runtime")
-local WorkspaceSwitch = require("lib.workspace_switch")
-local Spaces = require("lib.macos.spaces")
+local DisplayBars = require("lib.macos.display_bars")
 local WindowChooser = require("lib.window_chooser")
 local NativeChooser = require("lib.macos.chooser")
 
@@ -29,8 +27,8 @@ Tenbucks.name = "10bucks"
 Tenbucks.version = "0.2.1"
 Tenbucks.defaultHotkeys = Config.defaults.hotkeys
 
-function Tenbucks.new(nativeValidity, nativeDiscovery)
-  return setmetatable({ nativeValidity = nativeValidity, nativeDiscovery = nativeDiscovery, hotkeyBindings = {}, getenv = os.getenv,
+function Tenbucks.new(nativeValidity, nativeDiscovery, exactWindowFocus)
+  return setmetatable({ nativeValidity = nativeValidity, nativeDiscovery = nativeDiscovery, exactWindowFocus = exactWindowFocus, hotkeyBindings = {}, getenv = os.getenv,
     focusHistory = FocusHistory.new(), chooserRows = {}, appIcons = {}, actualPresentation = {}, handleRegistry = HandleRegistry.new() }, Tenbucks):configure({})
 end
 
@@ -69,12 +67,6 @@ function Tenbucks:configureFile(path)
   return self:configure(Config.loadFile(path))
 end
 
-local function layoutDependencies(config)
-  return { activeLayoutId = "stack", layoutIds = { "stack", "columns" }, registry = { stack = Stack, columns = Columns },
-    layoutConfigs = { stack = { columnGap = config.columnGap },
-      columns = { minRatio = .30, maxRatio = .70, defaultRatio = .5, columnGap = config.columnGap } } }
-end
-
 local function readBattery()
   -- Missing capacities return nil; an empty power-source list can also raise.
   local ok, percentage = pcall(function() return hs.battery and hs.battery.percentage() end)
@@ -91,21 +83,21 @@ function Tenbucks:_cacheAppIcon(id)
 end
 
 function Tenbucks:_updateActualPresentation(event)
-  self.actualPresentation = Bar.reduceActual(self.actualPresentation, event)
+  local spaceId
+  if event.type == "ActualFocusChanged" and event.id and self.keyboardContext and self.host then
+    local owners = self.host:spaceOwners(event.id)
+    for _, space in ipairs(type(owners) == "table" and owners or {}) do
+      if space == self.keyboardContext.nativeSpaceId then spaceId = space; break end
+    end
+  end
+  self.actualPresentation = Bar.reduceActual(self.actualPresentation, event, spaceId)
   if event.type == "ActualFocusChanged" then self:_cacheAppIcon(self.actualPresentation.bundleID) end
 end
 
 function Tenbucks:_publishBar()
   if not self.bar or not self.context then return end
-  local status, layout = { position = nil, count = 0 }, "stack"
-  if self.core and not self.suspended then
-    status, layout = self.core:status()
-  end
-  local image = self.appIcons[self.actualPresentation.bundleID] or nil
-  local view = Bar.view({ context = self.context, status = status, layout = layout,
-    actual = self.actualPresentation, timestamp = hs.timer.secondsSinceEpoch(), dark = self.darkAppearance,
-    batteryPercentage = self.batteryPercentage, batteryCharging = self.batteryCharging })
-  self.bar:present(Bar.format(view, image ~= nil), image)
+  self.bar:present(self.context,self.cores,self.actualPresentation,self.appIcons,hs.timer.secondsSinceEpoch(),
+    self.darkAppearance,self.batteryPercentage,self.batteryCharging,self.columnMode)
 end
 
 function Tenbucks:_stopObservers()
@@ -114,14 +106,28 @@ function Tenbucks:_stopObservers()
   self.host, self.windows, self.effectBatch = nil, nil, nil
 end
 
-function Tenbucks:_stopScope()
-  self:_stopObservers()
-  self.context, self.core, self.cores, self.suspended = nil, nil, nil, false
+-- WindowServer can finish moving/resizing after the admission/layout batch.
+-- Verify once after that boundary; never wait for focus or poll for drift.
+function Tenbucks:_settleGeometry(core)
+  if not self:_coreCanExecute(core) then return end
+  self.geometryChecks = self.geometryChecks or {}
+  local checks = self.geometryChecks
+  if checks[core] then checks[core]:stop() end
+  local timer
+  timer = hs.timer.doAfter(.25, function()
+    if checks[core] ~= timer then return end
+    checks[core] = nil
+    if self.started and self:_coreCanExecute(core) then core:submit({ type = "Reflow" }) end
+  end)
+  checks[core] = timer
 end
 
-local function newCore(context, config)
-  return Core.new({ displayId = context.displayId, regularSpaceId = context.regularSpaceId,
-    workArea = context.workArea, layoutDependencies = layoutDependencies(config) })
+function Tenbucks:_stopScope()
+  for core,timer in pairs(self.geometryChecks or {}) do timer:stop(); self.geometryChecks[core] = nil end
+  self:_stopObservers()
+  self.context, self.keyboardContext, self.lastKeyboardContext = nil, nil, nil
+  self.core, self.cores, self.suspended = nil, nil, false
+  self.topologyCurrent = false
 end
 
 function Tenbucks:_observeCoreIntents(core, intents, version)
@@ -129,14 +135,14 @@ function Tenbucks:_observeCoreIntents(core, intents, version)
     self.canaryObservedVersion = version
     self:_record("reducerCommitVersions")
   end
-  local entry = { core = core, intents = intents, version = version, contextEpoch = self.contextEpoch }
+  local entry = { core = core, intents = intents, version = version }
   if self.effectBatch then self.effectBatch[#self.effectBatch + 1] = entry
   else self:_flushCoreIntents({ entry }) end
 end
 
-function Tenbucks:_entryCanExecute(entry)
-  return entry.contextEpoch == self.contextEpoch and entry.core == self.core
-    and not self.suspended and self.host and self.windows
+function Tenbucks:_coreCanExecute(core)
+  local display = self.topologyCurrent and self.context.byDisplay[core:displayId()]
+  return display and display.regularSpaceId == core.spaceId and self.cores[core.spaceId] == core and self.host and self.windows
 end
 
 function Tenbucks:_scopedIntents(intents, core)
@@ -148,13 +154,12 @@ function Tenbucks:_scopedIntents(intents, core)
     local window = core and core:state().manager.windows[intent.windowId]
     -- Fullscreen global requests use the direct exact-handle effect below;
     -- saved regular Core intents must not issue a second effect behind it.
-    if current and not (intent.kind == "focus" and window and window.lifecycle.nativeFullscreen) then
-    local copy = {}; for key, value in pairs(intent) do copy[key] = value end
-    if copy.kind == "frame" or copy.kind == "focus" then
-      local target = self.handleRegistry:target(copy.windowId)
-      if target and target.spaceId == copy.spaceId then copy.lease = target.lease end
-    end
-    scoped[#scoped + 1] = copy
+    if current and intent.displayId == core:displayId()
+      and not (intent.kind == "focus" and (core ~= self.core or self.suspended or (window and window.lifecycle.nativeFullscreen))) then
+      local target = self.handleRegistry:target(intent.windowId, intent.visibleLease)
+      local copy = {}; for key, value in pairs(intent) do copy[key] = value end
+      if target and target.spaceId == copy.spaceId and self.handleRegistry:resolve(target) then copy.lease = target.lease end
+      scoped[#scoped + 1] = copy
     end
   end
   return scoped
@@ -164,23 +169,28 @@ function Tenbucks:_flushCoreIntents(entries)
   -- Core reducers, global focus confirmation, and route updates all commit
   -- before the first native request. Stale/inactive batches own neither.
   for _, entry in ipairs(entries) do
-    if self:_entryCanExecute(entry) then
+    if self:_coreCanExecute(entry.core) then
       for _, intent in ipairs(self:_scopedIntents(entry.intents, entry.core)) do
         if intent.kind == "focus" then
-          local target = { windowId = intent.windowId, spaceId = intent.spaceId }
-          if self:_targetIsManaged(target) then self:_requestManagedFocus(target) end
+          if intent.lease then self:_requestManagedFocus(intent)
+          else
+            self:_submitCore(entry.core, { type = "FocusRequestCancelled", spaceId = intent.spaceId })
+            entry.focusRefused = true
+          end
         end
       end
     end
   end
   local success = true
   for _, entry in ipairs(entries) do
-    if self:_entryCanExecute(entry) then
+    if self:_coreCanExecute(entry.core) then
       self:_publishBar()
+      if entry.focusRefused then success = false end
       local attemptedFocus, timer = nil, self.managedFocusTimer
       local function current(intent)
-        if not self:_entryCanExecute(entry) then return false end
+        if not intent.lease or not self:_coreCanExecute(entry.core) or intent.displayId ~= entry.core:displayId() then return false end
         if intent.kind == "focus" then
+          if entry.core ~= self.core or self.suspended then return false end
           local desired = entry.core:state().manager.focus.desiredBySpace[entry.core.spaceId]
           local pending = self.focusHistory:pending()
           return timer and self.managedFocusTimer == timer and desired.pending and desired.targetId == intent.windowId and desired.generation == intent.generation
@@ -192,7 +202,7 @@ function Tenbucks:_flushCoreIntents(entries)
         if not current(intent) then return false end
         if intent.kind == "focus" then attemptedFocus = intent end
         return true
-      end)
+      end, function() return Context.missionControlDismissed(hs) end)
       if executed == false then
         -- A native callback may already have committed a newer request.
         if attemptedFocus and current(attemptedFocus) then self:_cancelManagedFocus() end
@@ -226,7 +236,7 @@ function Tenbucks:_withEffectBatch(work)
       for _, intent in ipairs(entry.intents) do
         if self.spaces and self.workspace then
           if intent.kind == "resnapshotRegularTopology" then
-            self:_contextChanged(Context.snapshot(hs, self.config.builtInDisplayUUID))
+            Desktop.resnapshot(self)
           elseif intent.kind ~= "RegularSpaceRemoved" then
             local op = self.workspace:state().switch.inFlight
             if intent.kind == "cancelRegularSwitch" or (op and not op.invalidated and op.generation == intent.generation) then
@@ -253,26 +263,13 @@ function Tenbucks:_withEffectBatch(work)
 end
 
 function Tenbucks:_submitCore(core, event)
-  event.focusAuthority = core == self.core and not self.suspended
+  event.focusAuthority = core == self.core and self.topologyCurrent and not self.suspended
+  event.keyboardLocal = true
   local accepted, failure = core:submit(event)
   if not accepted then error(failure, 0) end
 end
 
-function Tenbucks:_coreForSpace(spaceId)
-  local core = self.cores and self.cores[spaceId]
-  if core then return core end
-  if not self.context or not spaceId then return nil end
-  if self.workspace then
-    local present = false
-    for _, id in ipairs(self.workspace:state().regularSpaceIds) do if id == spaceId then present = true end end
-    if not present then return nil end
-  end
-  local context = { displayId = self.context.displayId, regularSpaceId = spaceId, workArea = self.context.workArea }
-  core = newCore(context, self.config)
-  self.cores[spaceId] = core
-  core.observer = function(intents, version) self:_observeCoreIntents(core, intents, version) end
-  return core
-end
+Tenbucks._coreForSpace = Desktop.coreForSpace
 
 function Tenbucks:_targetIsManaged(target)
   if not target then return false end
@@ -332,7 +329,7 @@ function Tenbucks:_afterCoreEvent(event, eventCore)
       self.focusHistory:observe(target)
       if not self.focusHistory:pending() then self:_stopManagedFocusTimer() end
       local handoff = self.previousHandoff
-      if handoff and self.context.regularSpaceId == target.spaceId then
+      if handoff and self.keyboardContext and self.keyboardContext.regularSpaceId == target.spaceId then
         self:_clearPreviousHandoff()
         if event.applicationPid == handoff.pid and not self.focusHistory:pending()
           and self:_targetIsManaged(handoff.source) then self:_focusManagedTarget(handoff.source) end
@@ -346,6 +343,10 @@ function Tenbucks:_submitEvent(event, handle)
 end
 
 function Tenbucks:_deliverEvent(event, handle)
+  if event.type == "ActualFocusChanged" then
+    Desktop.observeFocus(self)
+    if self.spawn then Spawn.focusObserved(self,hs,event) end
+  end
   if event.tabOwners then
     local checked = {}
     for id, fact in pairs(event.tabOwners) do
@@ -463,11 +464,12 @@ function Tenbucks:_deliverEvent(event, handle)
   if event.type == "WindowReady" and event.metadata and event.metadata.spaceType == "fullscreen" then
     if readyAction ~= "manage" then return true end
     if not readyRouteAllowed() then return false end
-    local owner, window = self:_coreForManagedWindow(event.id, event.resource)
+    local owner = self:_coreForManagedWindow(event.id, event.resource)
     local pending = self.focusHistory:pending()
     self.focusHistory:registerUnplaced(event)
-    local entered = { type = "WindowEnteredNativeFullscreen", id = event.id, resource = event.resource }
-    if owner and not window.lifecycle.nativeFullscreen then self:_submitCore(owner, entered) end
+    local entered = { type = "WindowEnteredNativeFullscreen", id = event.id, resource = event.resource,
+      displayId = event.displayId, spaceId = event.spaceId }
+    if owner then self:_submitCore(owner, entered) end
     rememberReady()
     if pending and not self.focusHistory:pending() then self:_stopManagedFocusTimer() end
     self.actualPresentation = Bar.reduceActual(self.actualPresentation, entered)
@@ -489,7 +491,9 @@ function Tenbucks:_deliverEvent(event, handle)
         self.focusHistory:promote({ windowId = event.id, spaceId = event.spaceId })
       end
       if not destination then return end
+      local joined = not destination:hasPlacedWindow(event.id)
       self:_submitCore(destination, event)
+      if joined then self:_settleGeometry(destination) end
       if event.metadata and event.metadata.nativeFullscreen == false and (unplaced or (saved and saved.lifecycle.nativeFullscreen)) then
         local exited = { type = "WindowExitedNativeFullscreen", id = event.id, resource = event.resource }
         if prior == destination and saved.lifecycle.nativeFullscreen then self:_submitCore(destination, exited) end
@@ -504,7 +508,8 @@ function Tenbucks:_deliverEvent(event, handle)
   local eventCore = nil
   if event.type == "ActualFocusChanged" then
     local pending = self.focusHistory:pending()
-    if pending and (pending.restoreLease or pending.windowId ~= event.id) then self:_publishBar(); return true end
+    if pending and (pending.restoreLease or pending.windowId ~= event.id
+      or (pending.visibleLease and pending.visibleLease ~= event.resource)) then self:_publishBar(); return true end
     eventCore = self:_coreForManagedWindow(event.id, event.resource) or self.core
   elseif event.id then
     eventCore = self:_coreForManagedWindow(event.id, event.resource)
@@ -562,7 +567,7 @@ function Tenbucks:_focusManagedPrevious(creating)
     end
     local observed = self.host:observeFocus()
     -- The receiver can be frontmost before AX or the Space watcher settles.
-    local spaceId = self.suspended and self.context.nativeSpaceId
+    local spaceId = self.suspended and self.keyboardContext.nativeSpaceId
     if observed and spaceId and sourcePid and not creating and (owner == nil or owner == spaceId) then
       local front = hs.application.frontmostApplication and hs.application.frontmostApplication()
       local pid = front and front:pid()
@@ -578,7 +583,7 @@ function Tenbucks:_focusManagedPrevious(creating)
           if not exact or exact.spaceId ~= spaceId then return false, "no-previous-managed-window" end
         end
         if exact and exact.spaceId == spaceId and self:_targetIsManaged(exact)
-          and self.suspended and self.context.nativeSpaceId == spaceId and not self.focusHistory:pending() then
+          and self.suspended and self.keyboardContext.nativeSpaceId == spaceId and not self.focusHistory:pending() then
           if self.previousHandoff then return true end
           local handoff = { source = exact, pid = pid }
           self.previousHandoff = handoff
@@ -673,7 +678,7 @@ function Tenbucks:_restoreProvisional(target, row)
   return false, "managed-restore-failed"
 end
 
-function Tenbucks:_focusManagedTarget(target)
+function Tenbucks:_focusManagedTarget(target, fromChooser)
   if not self.host or not self:_targetIsManaged(target) then return false, "stale-chooser-target" end
   local targetCore, window = self:_coreForManagedWindow(target.windowId, target.lease)
   local unplaced = self.focusHistory:unplacedTarget(target.windowId)
@@ -692,6 +697,17 @@ function Tenbucks:_focusManagedTarget(target)
     local pending = self.focusHistory:pending()
     if pending and pending.windowId == target.windowId and pending.spaceId == target.spaceId
       and pending.restoreLease == target.lease then return true end
+  end
+  -- Use a live visibility read: an inactive owner still needs the existing
+  -- Space-changing route, while a visible owner needs an exact handoff.
+  if fromChooser and targetCore and not restoring and not window.lifecycle.nativeFullscreen
+    and self.context and #self.context.displayOrder > 1 then
+    local displayId = targetCore:displayId()
+    local ok, visible = pcall(hs.spaces.activeSpaceOnScreen, displayId)
+    if not ok or not visible then return false, "managed-focus-failed" end
+    if visible == target.spaceId then
+      target.displayId, target.visibleLease = displayId, target.lease
+    end
   end
   -- A global target supersedes local requests in other scopes. Retire their
   -- reducer authority, not just the old native effect, before requesting focus.
@@ -714,18 +730,29 @@ function Tenbucks:_focusManagedTarget(target)
     return false, "managed-restore-failed"
   end
   if targetCore then
-    local accepted, failure = targetCore:submit({ type = "FocusTarget", windowId = target.windowId })
+    local accepted, failure = targetCore:submit({ type = "FocusTarget", windowId = target.windowId,
+      visibleLease = target.visibleLease })
     if not accepted then self:_cancelManagedFocus(); return false, failure end
     if viaCore then return true end -- the Core intent owns the deadline
   end
   -- Use the same targeted post-effect confirmation path as Core focus intents;
   -- hs.window:focus() may not emit an unchanged-focus AX callback.
   if not self:_targetIsManaged(target) then self:_cancelManagedFocus(); return false, "stale-chooser-target" end
-  local ok, requested = pcall(self.host.focus, self.host, handle, target.lease, target.spaceId,
-    (window and window.lifecycle.nativeFullscreen) or unplaced ~= nil,
-    unplaced and unplaced.target.spaceId) -- Native focus may change Spaces.
+  local ok, requested
+  if target.visibleLease then
+    local function authorized()
+      return Context.missionControlDismissed(hs) and self.managedFocusTimer == timer
+        and self:_targetIsManaged(target)
+    end
+    ok, requested = pcall(self.host.focusVisibleTarget, self.host, target, authorized)
+  else
+    ok, requested = pcall(self.host.focus, self.host, handle, target.lease, target.spaceId,
+      (window and window.lifecycle.nativeFullscreen) or unplaced ~= nil,
+      unplaced and unplaced.target.spaceId) -- Native focus may change Spaces.
+  end
   if not ok or requested == nil or not self:_targetIsManaged(target) then
-    self:_cancelManagedFocus(); return false, "managed-focus-failed"
+    if self.managedFocusTimer == timer then self:_cancelManagedFocus() end
+    return false, "managed-focus-failed"
   end
   return true
 end
@@ -762,10 +789,22 @@ function Tenbucks:_chooseWindow(choice)
       return false, "desktop-creation-pending"
     end
   end
-  return self:_withEffectBatch(function() return self:_focusManagedTarget(target) end)
+  return self:_withEffectBatch(function() return self:_focusManagedTarget(target, true) end)
+end
+
+function Tenbucks:prepareWindowLaunch(bundle)
+  return Spawn.begin(self, hs, bundle)
 end
 
 function Tenbucks:_submitCommand(command)
+  -- Plain mode keys dispatch directly; consume normal hotkeys without side effects.
+  if self.columnMode then return false, "column-mode-active" end
+  if self.windowSend then return false, "window-send-pending" end
+  if self.desktopDelete then return false, "desktop-delete-pending" end
+  if command.type == "DeleteEmptyDesktop" then return DeleteDesktop.start(self) end
+  if command.type == "SendToNewDesktop" then return Send.start(self, nil, true) end
+  if command.type == "SendToRegularPosition" then return Send.start(self, command.position) end
+  if self.spawn then Spawn.cancel(self) end
   if command.type ~= "FocusManagedPrevious" and command.type ~= "MoveFocusedToOther" then self:_clearPreviousHandoff() end
   if command.type == "OpenWindowChooser" then
     if not self.started then return false, "not-started" end
@@ -785,59 +824,31 @@ function Tenbucks:_submitCommand(command)
     self.windowChooser:show(); return true
   end
   local operation = self.workspace and self.workspace:state().switch.inFlight
-  if operation and operation.creating and (command.type == "CreateRegularDesktop" or command.type == "FocusRegularPosition"
-    or command.type == "FocusRelativeRegular" or command.type == "FocusPreviousDesktop") then
-    return false, "desktop-creation-pending"
-  end
-  if command.type == "CreateRegularDesktop" and operation then return false, "desktop-switch-pending" end
-  if command.type == "FocusRegularPosition" or command.type == "FocusRelativeRegular" or command.type == "FocusPreviousDesktop" or command.type == "CreateRegularDesktop" then
-    return self:_withEffectBatch(function()
-      self:_cancelManagedFocus()
-      self:_contextChanged(Context.snapshot(hs, self.config.builtInDisplayUUID))
-      return self.workspace:submit(command)
-    end)
+  if command.type == "FocusRegularPosition" or command.type == "FocusRelativeRegular"
+    or command.type == "FocusPreviousDesktop" or command.type == "CreateRegularDesktop" then
+    return Desktop.workspaceCommand(self, command)
   end
   if command.type == "FocusManagedPrevious" then
     if operation and not operation.creating then return false, "desktop-switch-pending" end
     return self:_withEffectBatch(function() return self:_focusManagedPrevious(operation and operation.creating) end)
   end
-  if self.suspended or not self.core then return false, "native-fullscreen-has-no-regular-layout" end
-  if command.type == "MoveFocusedToOther" then
-    local actual = self.actualPresentation or {}
-    local lease = self.host and self.host:focusedManagedLease(actual.id, actual.presentationResource)
-    local owner, window
-    if lease then owner, window = self:_coreForManagedWindow(actual.id, lease) end
-    if owner ~= self.core or not window or not Model.isAvailable(window) then return false, "actual-focus-is-not-managed" end
-    return self:_withEffectBatch(function()
-      local accepted, reason = owner:submit({ type = command.type, memberId = window.id })
-      if accepted then
-        self:_clearPreviousHandoff()
-        local pending = self.focusHistory:pending()
-        -- Retire provisional authority before effects without cancelling the
-        -- move's newly committed local focus generation.
-        if pending and pending.provisionalPid then self:_cancelManagedFocus(owner) end
-      end
-      return accepted, reason
-    end)
+  if command.type == "FocusNextDisplay" then
+    if operation then return false, "desktop-switch-pending" end
+    return Desktop.handoff(self)
   end
-  return self:_withEffectBatch(function()
-    local pending = self.focusHistory:pending()
-    if pending and pending.provisionalPid then self:_cancelManagedFocus() end
-    local candidates = self.core:groupFocusCandidates(command.type)
-    if candidates then
-      command = { type = command.type, visibleWindowId = self.host:visibleGroupTop(self.core.spaceId, candidates) }
-    end
-    return self.core:submit(command)
-  end)
+  return Desktop.localCommand(self, command)
 end
 
 function Tenbucks:_startHost(context)
   -- Context and Core exist before bootstrap can synchronously publish facts.
-  self.context = context
   local host, adapter
   local records = {} -- Host-scoped primitive state; Rules.reduce is its only writer.
   local ok, err = pcall(function()
     host = Host.new(hs, context, self.instrumentation, self.handleRegistry, self.nativeValidity, self.nativeDiscovery):start()
+    host.exactWindowFocus = self.exactWindowFocus
+    host.captureCreated = function(w,app)
+      if self.started and not self.spawn and #self.context.displayOrder > 1 then Spawn.begin(self,hs,app:bundleID(),w) end
+    end
     local native = {
       subscribeApplications = function(callback) return host:subscribeApplications(callback) end,
       subscribeExistingWindows = function(callback, bootstrap) return host:subscribeExistingWindows(callback, bootstrap) end,
@@ -849,6 +860,9 @@ function Tenbucks:_startHost(context)
       decide = function(event, creationGraceElapsed)
         local prior = Rules.action(records, event.id, event.resource, event.appResource, event.application.pid)
         if records[event.id] and not prior then return { action = "defer", reason = "conflicting-resource" } end
+        if not prior and not creationGraceElapsed and Spawn.awaitCreation(self, event) then
+          return { action = "defer", reason = "await-creation" }
+        end
         event.decision = prior and { action = prior } or Rules.filter(event.metadata, self.config.rules, event.decision, creationGraceElapsed)
         records = Rules.reduce(records, event)
         return event.decision
@@ -859,6 +873,8 @@ function Tenbucks:_startHost(context)
         local route = self.handleRegistry:target(event.id, event.resource)
         return route ~= nil and self:_targetIsManaged(route)
       end,
+      placeCreated = function(event, window) return Spawn.place(self, hs, event, window) end,
+      finishPlacement = function(request, event, window) Spawn.finish(self, hs, request, event, window) end,
       enableManaged = function(...) return host:enableManaged(...) end,
       focusPromoted = function(event) self:_focusRestoredTarget(event) end,
       record = function(kind) self:_record(kind) end,
@@ -898,113 +914,6 @@ function Tenbucks:_startHost(context)
   end
 end
 
-function Tenbucks:_workspaceFact(context)
-  self.workspaceRevision = (self.workspaceRevision or 0) + 1
-  local fact = { type = context.workspaceEventType or "RegularTopologyObserved", displayId = context.displayId, revision = self.workspaceRevision,
-    nativeSpaceId = context.nativeSpaceId, nativeSpaceType = context.nativeSpaceType,
-    regularSpaceIds = context.regularSpaceIds or context.regularPositions, fullSpaceIds = context.fullSpaceIds }
-  for _, key in ipairs({ "generation", "sourceId", "sourceType", "destinationId" }) do fact[key] = context[key] end
-  return fact
-end
-
-function Tenbucks:_retireSpace(spaceId)
-  local core = self.cores and self.cores[spaceId]
-  if not core then return end
-  local windows = {}
-  for _, window in pairs(core:state().manager.windows) do windows[#windows + 1] = window end
-  self.focusHistory:invalidateSpace(spaceId, windows)
-  self:_submitCore(core, { type = "FocusRequestCancelled", spaceId = spaceId })
-  self.cores[spaceId] = nil
-  if self.core == core then self.core = nil end
-  if self.windowChooser then self.windowChooser:refresh() end
-end
-
-function Tenbucks:_beginContext(context)
-  self.cores = {}
-  self.workspaceRevision = 0
-  self.workspace = Runtime.new({ initialState = WorkspaceSwitch.initial(self:_workspaceFact(context)),
-    reduce = WorkspaceSwitch.reduce, validate = WorkspaceSwitch.validate, deriveIntents = WorkspaceSwitch.deriveIntents,
-    observeIntents = function(intents)
-      for _, intent in ipairs(intents) do if intent.kind == "RegularSpaceRemoved" then self:_retireSpace(intent.spaceId) end end
-      local entry = { workspace = true, intents = intents }
-      if self.effectBatch then self.effectBatch[#self.effectBatch + 1] = entry end
-    end })
-  self.spaces = Spaces.new(hs, { current = function() return self.workspace and self.workspace:state().switch.inFlight end,
-    snapshot = function() return Context.snapshot(hs, self.config.builtInDisplayUUID) end,
-    contextChanged = function(context) return self:_contextChanged(context) end,
-    submit = function(event)
-      if self.workspace then self:_withEffectBatch(function() assert(self.workspace:submit(event)) end) end
-    end })
-  if context.regularSpaceId then
-    self.core = newCore(context, self.config)
-    self.cores[context.regularSpaceId] = self.core
-  end
-  self.contextEpoch = (self.contextEpoch or 0) + 1
-  self.originContext, self.suspended = context, context.regularSpaceId == nil
-  self:_startHost(context)
-end
-
--- A confirmed regular-Space activation switches the single native host to that
--- Space's retained pure Core. A newly observed Space gets one bootstrap; a
--- returning Space reuses its existing order, selection, and layout state.
-function Tenbucks:_contextChanged(context)
-  return self:_withEffectBatch(function()
-    if self.spaces then context = self.spaces:observe(context) end
-    if self.workspace then assert(self.workspace:submit(self:_workspaceFact(context))) end
-    local previous = self.context and self.context.regularSpaceId
-    if previous and previous ~= context.regularSpaceId then
-      local pending = self.focusHistory:pending()
-      local requestedWindow
-      if pending then local _; _, requestedWindow = self:_coreForManagedWindow(pending.windowId) end
-      if pending and pending.spaceId == previous and not (requestedWindow and requestedWindow.lifecycle.nativeFullscreen) then
-        self:_stopManagedFocusTimer()
-        self.focusHistory:cancel()
-      end
-      local old = self.cores[previous]
-      if old then self:_submitCore(old, { type = "FocusRequestCancelled", spaceId = previous }) end
-    end
-    self:_applyContext(context)
-  end)
-end
-
-function Tenbucks:_applyContext(context)
-  if not self.context or self.context.regularSpaceId ~= context.regularSpaceId then
-    self.contextEpoch = (self.contextEpoch or 0) + 1
-  end
-  if not context.regularSpaceId then
-    self.context, self.suspended = context, true
-    if self.host then self.host:setContext(context); self.host:observeFocus() end
-    self:_publishBar()
-    return
-  end
-  if self.context and context.regularSpaceId == self.context.regularSpaceId and not self.suspended then
-    self.context = context
-    if self.host then self.host:setContext(context) end
-    if self.core then
-      self.core:setWorkArea(context.workArea)
-      self.core:submit({ type = "Reflow" })
-    end
-    self:_publishBar()
-    return
-  end
-  self.context = context
-  self.core = self:_coreForSpace(context.regularSpaceId)
-  self.suspended = false
-  -- Geometry commits before discovery can derive any active frames.
-  self.core:setWorkArea(context.workArea)
-  self.host:setContext(context)
-  -- Retained handles plus relevant WindowServer owner hints replace global
-  -- application enumeration on ordinary activation. Unknown readiness defers.
-  self.windows:discover()
-  self.host:observeFocus()
-  self.core:submit({ type = "Synchronize" })
-  self:_publishBar()
-  local pending = self.focusHistory:pending()
-  if pending and pending.spaceId == context.regularSpaceId and self:_targetIsManaged(pending) then
-    self.core:submit({ type = "FocusTarget", windowId = pending.windowId })
-  end
-end
-
 function Tenbucks:start()
   if self.started then return self end
   self.instrumentation = self.config.canaryInstrumentation and CanaryInstrumentation.new() or nil
@@ -1025,7 +934,7 @@ function Tenbucks:start()
     -- The chooser itself can acquire actual focus on first open.
     self:_cacheAppIcon(hs.processInfo.bundleID)
     self.batteryPercentage, self.batteryCharging = readBattery()
-    self.bar = NativeBar.new(hs, function(kind)
+    self.bar = DisplayBars.new(hs, function(kind)
       if kind == "clock" then
         self.batteryPercentage, self.batteryCharging = readBattery()
       elseif kind == "appearance" then
@@ -1033,14 +942,16 @@ function Tenbucks:start()
         self.darkAppearance = current == "Dark" -- Hypothesis pending manual theme-toggle evidence.
       end
       self:_publishBar()
-    end):start()
-    self:_beginContext(Context.snapshot(hs, self.config.builtInDisplayUUID))
+    end)
+    Desktop.begin(self, Context.snapshot(hs, self.config.builtInDisplayUUID))
     if not self.starting then return end
     self:_publishBar()
     bindings = Bindings.bind(hs, function(command) return self:_submitCommand(command) end, self.config.hotkeys)
     if not self.starting then Bindings.delete(bindings); return end
-    contextSubscription = Context.watch(hs, self.config.builtInDisplayUUID, function(context)
-      if self.started then self:_contextChanged(context) end
+    contextSubscription = Context.watch(hs, self.config.builtInDisplayUUID, function(context, _, screenChanged)
+      if not self.started then return end
+      if screenChanged then self.bar:screenChanged() end
+      Desktop.change(self, context)
     end, function(context)
       if self.spaces then self.spaces:dockBoundary(context) end
     end)
@@ -1064,6 +975,10 @@ function Tenbucks:start()
 end
 
 function Tenbucks:stop()
+  DeleteDesktop.cancel(self)
+  Send.cancel(self, true)
+  Spawn.cancel(self)
+  Desktop.exitMode(self)
   self:_clearPreviousHandoff()
   self.started, self.starting = false, nil
   if self.managedFocusTimer then self.managedFocusTimer:stop(); self.managedFocusTimer = nil end
@@ -1074,7 +989,6 @@ function Tenbucks:stop()
   self.spaces, self.workspace, self.effectBatch = nil, nil, nil
   self:_stopScope()
   if self.bar then self.bar:stop(); self.bar = nil end
-  self.originContext = nil
   self.canaryObservedVersion = nil
   if self.windowChooser then self.windowChooser:stop(); self.windowChooser = nil end
   self.chooserRows, self.appIcons = {}, {}

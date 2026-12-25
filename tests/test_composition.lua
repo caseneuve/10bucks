@@ -43,17 +43,21 @@ local function fakeHs(options)
   local dockElement = { attributeValue = function(_, attribute)
     if attribute == 'AXChildren' then return f.mc and { f.mc } or {} end
   end }
-  f.dock, f.dockElement = dock, dockElement
+  f.dock, f.dockElement, f.screen = dock, dockElement, screen
   local bindCount = 0
   _G.hs = { processInfo = { processID = 1 }, screen = { allScreens = function() return { screen } end },
-    spaces = { activeSpaceOnScreen = function() return f.activeSpace or "space" end, spaceType = function() return "user" end,
+    spaces = { focusedSpace = function() return f.activeSpace or "space" end,
+      activeSpaceOnScreen = function() return f.activeSpace or "space" end, spaceType = function() return "user" end,
       data_managedDisplaySpaces = function() local active = f.activeSpace or "space"; return { { ["Display Identifier"] = "built-in", ["Current Space"] = { ManagedSpaceID = active }, Spaces = f.topology or { { ManagedSpaceID = "space", type = 0 }, { ManagedSpaceID = "next-space", type = 0 } } } } end,
       allSpaces = function() return { ["built-in"] = { "space" } } end,
       windowsForSpace = function() return f.members end, windowSpaces = function() return f.owners end,
       watcher = { new = contextWatcher } },
     axuielement = { applicationElement = function(x)
       if x == dock then return dockElement end
-      return { setTimeout = function(self) return self end, attributeValue = function(_, key) assert(key == "AXHidden"); return x:isHidden() end }
+      return { setTimeout = function(self) return self end, attributeValue = function(_, key)
+        if key == "AXFocusedWindow" then return f.focusedWindow end
+        assert(key == "AXHidden"); return x:isHidden()
+      end }
     end,
       observer = { notifications = { AXUIElementDestroyed = 'AXUIElementDestroyed' }, new = function(pid)
         assert(pid == 81)
@@ -64,7 +68,7 @@ local function fakeHs(options)
           start = function(self) self.running = true; return self end,
           stop = function(self) self.running = false; self.stopped = true end }
         f.dockObserver = object; return object
-      end }, windowElement = function(x) assert(x == f.window); return element end,
+      end }, windowElement = function(x) if f.retainedAX and f.retainedAX[x] then return f.retainedAX[x] end; assert(x == f.window); return element end,
       systemWideElement = function() return { attributeValue = function(_, key)
         assert(key == "AXFocusedApplication"); f.focusedWindowQueries = f.focusedWindowQueries + 1
         return { setTimeout = function(self) return self end, attributeValue = function(_, attr)
@@ -75,7 +79,8 @@ local function fakeHs(options)
           end
         end }
       end } end },
-    application = { applicationsForBundleID = function(bundle) assert(bundle == 'com.apple.dock'); return { dock } end,
+    application = { frontmostApplication = function() return { pid = function() return 1 end } end,
+      applicationsForBundleID = function(bundle) assert(bundle == 'com.apple.dock'); return { dock } end,
       applicationForPID = function(pid) return pid == 8 and app or (f.apps and f.apps[pid]) end, runningApplications = function() return { app } end, watcher = { new = function(cb)
       local object = watcher(cb, 'life')
       if not f.life or f.life.stopped then f.life = object else f.dockLife = object end
@@ -100,11 +105,25 @@ local function validityFake()
   return {create=function()return {set=function()end,poll=function()return {} end,stop=function()end}end}
 end
 
-local function load(f)
+local function newWithExactFocus(f)
   package.loaded["init"] = nil
-  local ten = dofile("10bucks.spoon/init.lua").new(validityFake(), discoveryFake())
-  ten:configure({ builtInDisplayUUID = "built-in" })
+  local nativeAX = hs.axuielement.windowElement
+  hs.axuielement.windowElement = function(window)
+    window.screen = window.screen or function() return f.screen end
+    window.becomeMain = window.becomeMain or function(self) return self:focus() ~= false end
+    return nativeAX(window)
+  end
+  local ten
+  ten = dofile("10bucks.spoon/init.lua").new(validityFake(), discoveryFake(), function(element, id, pid)
+    local record = ten.host.handles[id]
+    assert(record.element == element and record.pid == pid)
+    return record.handle:focus() ~= false
+  end)
   return ten
+end
+
+local function load(f)
+  return newWithExactFocus(f):configure({ builtInDisplayUUID = "built-in" })
 end
 
 local function focus(ten, id)
@@ -112,12 +131,28 @@ local function focus(ten, id)
   return ten:_submitEvent({ type = "ActualFocusChanged", id = id, resource = target and target.lease })
 end
 
+-- For tests that seed a second window directly instead of delivering AXWindowCreated.
+local function retain(f, ten, id, space, w, pid)
+  local host = ten.host
+  local app = host.appResources[pid] and host.appResources[pid].app or {
+    pid=function() return pid end, isHidden=function() return false end, name=function() return 'Fixture' end }
+  local resource = assert(host:_acceptApp(app))
+  w.application = function() return app end; w.screen = function() return f.screen end
+  w.isMinimized = function() return false end; w.isFullScreen = function() return false end
+  local lease = host:_nextLease()
+  f.retainedAX = f.retainedAX or {}
+  f.retainedAX[w] = {isValid=function() return true end, attributeValue=function() return false end, isAttributeSettable=function() return true end}
+  host.handles[id] = {active=true, pid=pid, lease=lease, appLease=resource.lease, handle=w, element=f.retainedAX[w]}
+  host.managedObservers[id] = {record=host.handles[id]}
+  assert(ten.handleRegistry:remember(id,space,w,pid,lease,resource.lease))
+end
+
 local function loadConfiguredFile(f, config)
   package.loaded["init"] = nil
   local Config = require("lib.config")
   local original = Config.loadFile
   Config.loadFile = function(path) assert(path == "test-config.lua"); return config end
-  local ten = dofile("10bucks.spoon/init.lua").new(validityFake(), discoveryFake())
+  local ten = newWithExactFocus(f)
   local ok, err = pcall(function() ten:configureFile("test-config.lua"):bindHotkeys():start() end)
   Config.loadFile = original
   assert(ok, err)
@@ -500,6 +535,75 @@ return {
     assert(ten:_chooseWindow(second)) -- Old row's resource resolves its current route.
     ten:stop()
   end,
+  ["ENV-004 CHOOSE-001 FOCUS-006: chooser delivers the selected lease to either visible Desktop without broad fallback"] = function()
+    local f = fakeHs()
+    local external = { getUUID = function() return 'external' end, frame = f.screen.frame, fullFrame = f.screen.fullFrame }
+    local keyboard, peerVisible = 'space', 'external-space'
+    hs.screen.allScreens = function() return { f.screen, external } end
+    local topology = hs.spaces.data_managedDisplaySpaces
+    hs.spaces.data_managedDisplaySpaces = function()
+      local displays = topology()
+      displays[2] = { ['Display Identifier'] = 'external', ['Current Space'] = { ManagedSpaceID = peerVisible },
+        Spaces = { { ManagedSpaceID = 'external-space', type = 0 }, { ManagedSpaceID = 'external-next', type = 0 } } }
+      return displays
+    end
+    hs.spaces.focusedSpace = function() return keyboard end
+    hs.spaces.activeSpaceOnScreen = function(display) return display == 'external' and peerVisible or 'space' end
+    local app = f.window:application()
+    hs.application.frontmostApplication = function() return app end
+    hs.spaces.windowSpaces = function(id) return id == 10 and { 'external-space' } or f.owners end
+    f.focusedWindow = f.window
+    local ten = load(f):start(); local ui = chooserUI()
+    local broad, exact = 0, 0
+    local function wrongSibling() broad = broad + 1; f.focusedWindow = f.window; return true end
+    local peer = { id = function() return 10 end, setFrame = function() end, focus = wrongSibling, becomeMain = wrongSibling }
+    retain(f, ten, 10, 'external-space', peer, app:pid())
+    peer.screen = function() return external end
+    f.window.focus, f.window.becomeMain = wrongSibling, wrongSibling
+    local record = ten.host.handles[10]
+    ten:_submitEvent({ type = 'WindowReady', id = 10, spaceId = 'external-space', displayId = 'external',
+      title = 'Peer', application = { pid = app:pid(), name = 'App' }, resource = record.lease, appResource = record.appLease }, peer)
+    local function choose(id)
+      assert(ten:_submitCommand({ type = 'OpenWindowChooser' }))
+      for _, row in ipairs(ui.rows) do
+        if row.windowId == id then
+          assert(row.lease == ten.host.handles[id].lease)
+          ui:hide(); ui.complete(row)
+          return
+        end
+      end
+      error('missing chooser row')
+    end
+    local function checkExact(element, id, pid, wanted)
+      exact = exact + 1
+      local selected = ten.host.handles[wanted]
+      assert(id == wanted and pid == app:pid() and element == selected.element)
+      assert(ten.focusHistory:pending().visibleLease == selected.lease)
+    end
+    ten.host.exactWindowFocus = function(element, id, pid) checkExact(element, id, pid, 10); return true end
+    choose(10)
+    assert(exact == 1 and broad == 0 and not ui.rejection and ten.focusHistory:pending().windowId == 10)
+    keyboard = 'external-space'; f.contextWatcher.callback()
+    assert(exact == 1 and broad == 0 and ten.focusHistory:pending().windowId == 10,
+      'keyboard transfer without matching window focus must not replay the request')
+    f.focusedWindow = peer; assert(ten.host:observeFocus())
+    assert(not ten.focusHistory:pending() and ten.actualPresentation.id == 10)
+
+    ten.host.exactWindowFocus = function(element, id, pid)
+      checkExact(element, id, pid, 9); keyboard, f.focusedWindow = 'space', f.window; return true
+    end
+    choose(9)
+    assert(exact == 2 and broad == 0 and not ten.focusHistory:pending() and ten.actualPresentation.id == 9)
+    ten.host.exactWindowFocus = function(element, id, pid) checkExact(element, id, pid, 9); return false end
+    choose(9) -- active-Core route must also dispatch the exact lease, without a fallback on refusal
+    assert(exact == 3 and broad == 0 and ui.rejection and not ten.focusHistory:pending())
+
+    peerVisible, ui.rejection = 'external-next', nil -- native visibility changed before its watcher
+    choose(10)
+    assert(exact == 3 and broad == 1 and not ui.rejection and ten.focusHistory:pending().windowId == 10,
+      'inactive Desktop must retain the Space-changing route')
+    ten:stop()
+  end,
   ["LIFE-004 PERF-001: native image preparation retries failures and loads once without creating workers"] = function()
     local original = package.loadlib
     local loads, creates, initializers = 0, 0, 0
@@ -683,7 +787,9 @@ return {
     assert(ten:_submitCommand({type='CreateRegularDesktop'}));local first=ten.workspace:state().switch.inFlight
     assert(not ten:_submitCommand({type='CreateRegularDesktop'}))
     assert(not ten:_submitCommand({type='FocusRegularPosition',position=2}))
-    assert(ten:_submitCommand({type='FocusNext'}))
+    assert(ten:_submitCommand({type='Reflow'})) -- layout stays available; MC blocks native window focus
+    local accepted, reason = ten:_submitCommand({type='FocusNext'})
+    assert(not accepted and reason == 'managed-focus-failed' and f.focuses == 0 and not ten.focusHistory:pending())
     f:fire(.3);assert(f.adds==1 and ten.workspace:state().switch.inFlight.phase=='adding')
     f:fire(5);assert(not ten.workspace:state().switch.inFlight and not ten.spaces.operation)
     f.mc=nil
@@ -1127,8 +1233,10 @@ return {
     assert(f.focuses == 0 and not ten.focusHistory:pending() and not ten.core:state().manager.focus.desiredBySpace.space.pending)
     local accepted, reason = ten:_submitCommand({ type = 'FocusManagedPrevious' })
     assert(not accepted and reason == 'desktop-switch-pending')
-    ten:_submitCommand({ type = 'FocusNext' }) -- same-scope commands remain available
-    assert(ten.core:state().manager.focus.desiredBySpace.space.pending)
+    accepted, reason = ten:_submitCommand({ type = 'FocusNext' })
+    assert(not accepted and reason == 'managed-focus-failed' and f.focuses == 0)
+    assert(not ten.core:state().manager.focus.desiredBySpace.space.pending)
+    assert(ten:_submitCommand({ type = 'Reflow' })) -- layout work does not require keyboard focus actuation
     f:confirm('next-space')
     assert(not ten.cores.space:state().manager.focus.desiredBySpace.space.pending, 'departure must cancel local focus authority')
     assert(not ten.focusHistory:pending(), 'departure must cancel global pending from same-scope focus')
@@ -1202,7 +1310,10 @@ return {
     local original = f.window.setFrame
     f.window.setFrame = function(window, frame, duration) original(window, frame, duration); ten:stop() end
     f.actual = { x = 7, y = 0, w = 1, h = 1 }
-    ten:_submitCommand({ type = 'FocusRegularPosition', position = 2 })
+    ten:_withEffectBatch(function()
+      assert(ten:_submitCommand({ type = 'Reflow' }))
+      assert(ten:_submitCommand({ type = 'FocusRegularPosition', position = 2 }))
+    end)
     assert(not ten.started and f.opens == 0 and not ten.workspace and not ten.spaces)
     f, ten = workspaceSetup()
     ten:_submitCommand({ type = 'FocusRegularPosition', position = 2 })
@@ -1221,6 +1332,9 @@ return {
       end
       f.window.isFullScreen=function()return false end
       f.window.focus=function()f.focusedWindow=f.window end
+      f.window.screen=function() return f.screen end
+      f.window.becomeMain=function(self) self:focus(); return self end
+      hs.application.frontmostApplication=function() return app end
       elements[f.window]={attributeValue=function()return false end,isAttributeSettable=function()return true end,isValid=function()return true end}
       hs.axuielement.windowElement=function(w)return elements[w]end
       local factory={create=function()return {set=function(_,_,t)token=t end,
@@ -1249,6 +1363,16 @@ return {
       for _,group in ipairs(columns.stacks)do for _,id in ipairs(group.members)do assert(id~=dead)end end
       ten:stop()
     end
+  end,
+  ["BAR-001: screen change restores the built-in canvas even when its requested frame did not change"] = function()
+    local f = fakeHs()
+    local ten = load(f):start()
+    local canvas = f.canvas
+    local expected = canvas.currentFrame
+    canvas.currentFrame = { x = expected.x, y = 832, w = expected.w, h = expected.h }
+    f.screenWatcher.callback()
+    assert(f.canvas == canvas and canvas.currentFrame.y == expected.y)
+    ten:stop()
   end,
   ["DISC-002 LAY-003: same-scope geometry refresh preserves pending positive creation admission"] = function()
     local f = fakeHs(); f.members = {}; f.owners = {}
@@ -1453,6 +1577,7 @@ return {
     target.id = function() return 10 end
     target.focus = function() focusCalls = focusCalls + 1 end
     target.isFullScreen = function() return false end
+    target.isMinimized = function() return false end; target.screen = function() return f.screen end
     ten.host.handles[10] = { handle = target, element = { isValid = function() return true end },
       lease = 100, appLease = ten.host.appResources[8].lease, pid = 8, active = true }
     ten.host.managedObservers[10] = true
@@ -1543,6 +1668,7 @@ return {
     local second = { frame = function() return f.actual end, setFrame = function() end,
       focus = function() requested[#requested + 1] = 10 end, id = function() return 10 end }
     second.isFullScreen = function() return false end
+    second.isMinimized = function() return false end; second.screen = function() return f.screen end
     ten.host.handles[10] = { handle = second, element = { isValid = function() return true end },
       lease = 100, appLease = ten.host.appResources[8].lease, pid = 8, active = true }
     ten.host.managedObservers[10] = true
@@ -1804,6 +1930,17 @@ return {
     assert(f.focuses == 0 and f.focusedWindowQueries == 1)
     ten:stop()
   end,
+  ["BAR-004 SPACE-009: an off-Space AX focus and late title do not label an empty Desktop"] = function()
+    local f=fakeHs(); f.focusedWindow=f.window; local ten=load(f):start()
+    local function shows(s) return f.canvas.elements[4].text:find(s,1,true) end
+    assert(shows('Window'))
+    f.activeSpace,f.members='next-space',{}; f.contextWatcher.callback()
+    assert(shows('No focused window')) -- AX still reports the old window
+    f.window.title=function() return 'Old title changed' end
+    f.appWatcher.callback(f.window,'AXFocusedWindowChanged');assert(shows('No focused window'))
+    f.activeSpace,f.members='space',{9};f.contextWatcher.callback();assert(shows('Old title changed'))
+    ten:stop()
+  end,
   ["FOCUS-001 FOCUS-006: stale AX payload normalizes the current native focus, not its payload"] = function()
     local f = fakeHs(); local ten = load(f); ten:start()
     f.focusedWindow = f.window
@@ -1896,7 +2033,7 @@ return {
     local observed
     local handle = { id = function() return 10 end, title = function() return "B" end, application = function() return { name = function() return "B" end } end,
       focus = function() observed = f.canvas.elements[4].text end, frame = function() return { x = 0, y = 32, w = 100, h = 48 } end, setFrame = function() end }
-    ten.handleRegistry:remember(10, "space", handle, 10)
+    retain(f, ten, 10, 'space', handle, 10)
     ten.core:submit({ type = "WindowReady", id = 10, title = "B", displayId = "built-in", spaceId = "space", application = { pid = 10, name = "B" } })
     assert(observed and observed:find("(2/2)", 1, true))
     ten:stop()
@@ -2241,7 +2378,7 @@ return {
         columnHandle = { id = function() return 11 end, title = function() return "Column" end,
           application = function() return { name = function() return "Column" end } end, focus = function() end,
           frame = function() return { x = 0, y = 0, w = 100, h = 80 } end, setFrame = function() end }
-        ten.handleRegistry:remember(11, "space", columnHandle, 11)
+        retain(f, ten, 11, 'space', columnHandle, 11)
         firstCore:submit({ type = "CycleLayout" })
         focus(ten, 9)
       end
@@ -2253,7 +2390,8 @@ return {
         application = function() return { name = function() return "Other" end } end,
         focus = function() otherFocuses = otherFocuses + 1 end,
         frame = function() return { x = 0, y = 0, w = 100, h = 80 } end, setFrame = function() end }
-      ten.handleRegistry:remember(10, "next-space", otherHandle, 10)
+      retain(f, ten, 10, 'next-space', otherHandle, 10)
+      hs.spaces.windowSpaces = function(id) return {id == 10 and 'next-space' or 'space'} end
       focus(ten, 10)
       if confirmImmediately then
         -- The native target becomes focused on effect, not before the key.
@@ -2339,7 +2477,7 @@ return {
           local f = fakeHs(); local ten = load(f); ten:start()
           focus(ten, 9)
           ten.core:submit({ type = "WindowReady", id = 10, title = "B", displayId = "built-in", spaceId = "space", application = { pid = 10, name = "B" } })
-          ten.handleRegistry:remember(10, "space", { id = function() return 10 end, title = function() return "B" end,
+          retain(f, ten, 10, 'space', { id = function() return 10 end, title = function() return "B" end,
             application = function() return { name = function() return "B" end } end, focus = function() end,
             frame = function() return { x = 0, y = 0, w = 100, h = 80 } end, setFrame = function() end }, 10)
           focus(ten, 10)
@@ -2358,7 +2496,7 @@ return {
           local f = fakeHs(); local ten = load(f); ten:start()
           focus(ten, 9)
           ten.core:submit({ type = "WindowReady", id = 10, title = "B", displayId = "built-in", spaceId = "space", application = { pid = 10, name = "B" } })
-          ten.handleRegistry:remember(10, "space", { id = function() return 10 end, title = function() return "B" end,
+          retain(f, ten, 10, 'space', { id = function() return 10 end, title = function() return "B" end,
             application = function() return { name = function() return "B" end } end, focus = function() end,
             frame = function() return { x = 0, y = 0, w = 100, h = 80 } end, setFrame = function() end }, 10)
           focus(ten, 10)
@@ -2518,8 +2656,12 @@ return {
   end,
   ["LIFE-002: stale batch cannot create a global pending focus request"] = function()
     local f = fakeHs(); local ten = load(f); ten:start()
-    ten:_flushCoreIntents({ { core = ten.core, contextEpoch = ten.contextEpoch - 1,
-      intents = { { kind = "focus", windowId = 9, spaceId = "space" } } } })
+    local core, pending = ten.core
+    core.observer = function(intents) pending = intents end
+    assert(core:submit({ type = "FocusNext", keyboardLocal = true }))
+    f.activeSpace = "next-space"
+    f.contextWatcher.callback()
+    ten:_flushCoreIntents({ { core = core, intents = pending } })
     assert(not ten.focusHistory:pending() and f.focuses == 0)
     ten:stop()
   end,

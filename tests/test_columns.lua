@@ -39,6 +39,112 @@ local function assertValid(state, memberIds, ctx)
 end
 
 return {
+  ["COL-008 COL-011: either physical divider moves independently and retains its width across occupancy changes"] = function()
+    local ctx = context({config={maxColumns=3,minRatio=.3,maxRatio=.7,defaultRatio=.5},
+      actualMemberId='a',availableMembers=available('a','b','c')})
+    local s=Columns.initialState({'a','b','c'},ctx)
+    local function step(delta)
+      s=Columns.reduce(s,{type='ResizeRatioDelta',delta=delta},ctx)
+      assertValid(s,{'a','b','c'},ctx)
+    end
+    step(.05)
+    assert(s.leftDivider==1/3+.05 and s.rightDivider==2/3)
+    ctx.actualMemberId='c'; step(-.05)
+    assert(s.leftDivider==1/3+.05 and s.rightDivider==2/3-.05)
+    for i=1,10 do step(-.05) end
+    assert(math.abs(s.rightDivider-s.leftDivider-.2)<1e-10)
+    local left,right=s.leftDivider,s.rightDivider
+    ctx.availableMembers.b=nil; step(.05)
+    local frames=Columns.project(s,ctx.availableMembers,{x=0,y=0,w=600,h=400},ctx)
+    assert(math.abs(frames[1].frame.w-330)<1e-8 and s.leftDivider==left and s.rightDivider==right)
+    ctx.availableMembers.b=true
+    s=Columns.reduce(s,{type='ResetRatio'},ctx)
+    assert(s.leftDivider==1/3 and s.rightDivider==2/3 and s.ratio==.5)
+  end,
+  ["COL-008 COL-011: center resize preserves an asymmetric midpoint and stops both edges at the first bound"] = function()
+    local ctx=context({config={maxColumns=3,minRatio=.3,maxRatio=.7,defaultRatio=.5},
+      actualMemberId='a',availableMembers=available('a','b','c')})
+    local s=Columns.initialState({'a','b','c'},ctx)
+    local function step(d)
+      s=Columns.reduce(s,{type='ResizeRatioDelta',delta=d},ctx)
+      assertValid(s,{'a','b','c'},ctx)
+    end
+    step(-.05); ctx.actualMemberId='b'
+    local l,r=s.leftDivider,s.rightDivider
+    local function near(a,b) return math.abs(a-b)<1e-10 end
+    step(.05); assert(near(s.leftDivider,l-.025) and near(s.rightDivider,r+.025))
+    step(-.05); assert(near(s.leftDivider,l) and near(s.rightDivider,r))
+    for _=1,16 do step(.05) end
+    assert(near(s.leftDivider,.2) and near(s.leftDivider+s.rightDivider,l+r))
+    for _=1,16 do step(-.05) end
+    assert(near(s.rightDivider-s.leftDivider,.2) and near(s.leftDivider+s.rightDivider,l+r))
+  end,
+  ["COL-007 COL-011: previous actual column swaps entire stacks, follows selection and reverses"] = function()
+    local ctx = context({config={maxColumns=3,minRatio=.5,maxRatio=.5,defaultRatio=.5},
+      actualMemberId='d', availableMembers=available('a','b','c','d')})
+    local s = Columns.initialState({'a','b','c','d'},ctx)
+    local function step(type,id,confirmed)
+      s = Columns.reduce(s,{type=type, memberId=id, confirmed=confirmed},ctx)
+    end
+    step('ManagedFocusObserved','a',true); ctx.actualMemberId='a'
+    step('ManagedFocusObserved','b',true); ctx.actualMemberId='b'
+    step('ManagedFocusObserved','c') -- speculative target must not replace the partner
+    step('ManagedFocusObserved','b',true)
+    local function swap() step('SwapGroups'); assertValid(s,{'a','b','c','d'},ctx) end
+    swap(); assert(s.activeStack==3 and deepEqual(s.stacks[3].members,{'a','b'}) and s.stacks[3].selectedId=='b')
+    step('ManagedFocusObserved','b',true)
+    swap(); assert(s.activeStack==1 and s.stacks[3].selectedId=='d')
+    s=Columns.reduce(s,{type='SwapGroups',delta=1},ctx)
+    assert(s.activeStack==2 and deepEqual(s.stacks[2].members,{'a','b'}) and s.stacks[2].selectedId=='b')
+    s=Columns.reduce(s,{type='SwapGroups',delta=-1},ctx)
+    assert(s.activeStack==1 and deepEqual(s.stacks[1].members,{'a','b'}))
+    assert(Columns.reduce(s,{type='SwapGroups',delta=-1},ctx)==s)
+    ctx.availableMembers.d=nil
+    swap(); assert(s.activeStack==2 and s.stacks[1].selectedId=='c')
+  end,
+  ["COL-011 COL-006: moves use an adjacent pair; outer edges refuse, singly occupied peers exchange"] = function()
+    local ids = { 'a', 'b', 'c', 'd', 'e' }
+    local ctx = context({ focusedMemberId = 'a', availableMembers = available(table.unpack(ids)),
+      config = { maxColumns = 3, minRatio = .5, maxRatio = .5, defaultRatio = .5, columnGap = 2 } })
+    local s = Columns.initialState(ids, ctx)
+    local function step(type, id, delta) return Columns.reduce(s, {type=type, memberId=id, delta=delta}, ctx) end
+    assert(step('FocusLeftGroup') == s and step('MoveFocusedToOther', 'a', -1) == s)
+    s = step('MoveFocusedToOther', 'a', 1)
+    assert(s.activeStack == 2 and deepEqual(s.stacks[2].members, {'d','a'}))
+    s = step('MoveFocusedToOther', 'a', 1)
+    assert(s.activeStack == 3 and deepEqual(s.stacks[3].members, {'e','a'}))
+    s = step('FocusLeftGroup'); assert(s.activeStack == 2)
+    s = step('MoveFocusedToOther', 'd', 1)
+    assert(s.stacks[2].selectedId == 'e' and deepEqual(s.stacks[3].members, {'d','a'}))
+    assert(step('MoveFocusedToOther', 'd', 1) == s and step('MoveFocusedToOther', 'd') == s)
+    assertValid(s, ids, ctx)
+    local frames = Columns.project(s, ctx.availableMembers, {x=-320,y=0,w=308,h=200},ctx)
+    assert(#frames == 5 and frames[1].frame.w == 100 and frames[1].frame.x == -318 and frames[5].frame.x == -114)
+    ctx.availableMembers = available('c','a')
+    s = step('AvailabilityChanged'); frames = Columns.project(s,ctx.availableMembers,{x=0,y=0,w=306,h=200},ctx)
+    assert(#frames == 2 and frames[1].frame.w == 150 and frames[2].frame.x == 154)
+    s = step('ManagedFocusObserved','c'); s = step('FocusRightGroup'); assert(s.activeStack == 3)
+    s = step('MoveFocusedToOther','a',-1)
+    assert(s.activeStack == 1 and deepEqual(s.stacks[1].members, {'b','a'}) and deepEqual(s.stacks[3].members, {'d','c'}))
+    s = step('MoveFocusedToOther','a',1)
+    assert(s.activeStack == 3 and s.stacks[3].selectedId == 'a' and s.stacks[1].selectedId == 'c')
+  end,
+  ["COL-011 COL-004: admission fills three visible groups; hiding and restoring does not discard slots"] = function()
+    local ctx = context({config={maxColumns=3, minRatio=.5, maxRatio=.5, defaultRatio=.5}})
+    local s = Columns.initialState({}, ctx)
+    for _,id in ipairs({'a','b','c','d'}) do
+      ctx.availableMembers[id] = true
+      s = Columns.reduce(s,{type='Admit',memberId=id},ctx)
+    end
+    assert(#s.stacks == 3 and deepEqual(s.stacks[3].members,{'c','d'}))
+    ctx.availableMembers.a = nil
+    s = Columns.reduce(s,{type='AvailabilityChanged'},ctx)
+    assert(deepEqual(s.stacks[1].members,{'a','c'}) and s.stacks[1].selectedId=='c')
+    ctx.availableMembers.a = true
+    local nextState = Columns.reduce(s,{type='AvailabilityChanged'},ctx)
+    assert(nextState == s)
+    assertValid(s,{'a','b','c','d'},ctx)
+  end,
   ["COL-010 COL-008 STATE-006: gaps are uniform, non-compounding and preserve asymmetric ratio and state"] = function()
     local ctx = context()
     local state = Columns.initialState({ "one", "two", "three" }, ctx)

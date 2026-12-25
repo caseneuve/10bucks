@@ -17,13 +17,11 @@ not a claim that the running rewrite implements every target contract.
 | 6 | **Native fullscreen commands and creation effects** | Toggle serialization/confirmation; `nativeFullscreenOnCreate`; retained manual-fullscreen placement; no temporary tiled frame on spawn-fullscreen |
 | 7 | **Hardening and release performance acceptance** | Combined lifecycle/layout/Space sequences, rapid input, real-app dogfood, bar transitions, supported-host latency/query/resource budgets |
 
-**Deferred by explicit user decision:** keyboard move-to-desktop without following
-(former step 3), and desktop deletion. Do not implement either opportunistically
-inside switching/creation. Their `SPACE-010` and `SPACE-007/008` contracts remain
-specified for future work, not silently removed or weakened. Reactivation requires
-a deliberate user decision and the applicable native evidence.
+**Reactivated:** DESKTOP mode sends one window without following (digit or N) and removes only a confirmed empty Desktop (K). Desktop merge (M) remains deferred.
 
-Other established deferrals remain: multiple displays, managed floating windows,
+The next functional slice is desktop scope with extended displays (ENV-004). Verify the first local navigation key after a move, including a target app with another window on the other screen. New-window placement is a separate slice; preserve fullscreen/exclusion rules. Neither changes the semantics of layout navigation.
+
+Other established deferrals remain: managed floating windows,
 CLI/skhd control, reload/cross-reboot layout persistence, dedicated regular desktop
 after spawn-fullscreen exit, arbitrary plugins and version-compatibility shims.
 

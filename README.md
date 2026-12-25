@@ -4,14 +4,14 @@
 
 # 10bucks
 
-10bucks is a keyboard-first tiling window manager for macOS, built on [Hammerspoon](https://www.hammerspoon.org/). Each regular Desktop can use a stack or two columns. A status bar shows the current context, and a window chooser lets you focus a discovered window without first navigating to its Desktop.
+10bucks is a keyboard-first tiling window manager for macOS, built on [Hammerspoon](https://www.hammerspoon.org/). Each regular Desktop can use a stack, two columns, or three columns. A status bar shows the current context, and a window chooser lets you focus a discovered window without first navigating to its Desktop.
 
 ## Requirements
 
-Use macOS 26.x on Apple Silicon with only the built-in display, SIP enabled,
+Use macOS 26.x on Apple Silicon with the built-in display, SIP enabled,
 and [Hammerspoon 1.1.1](https://github.com/Hammerspoon/hammerspoon/releases/tag/1.1.1)
 with Accessibility access. Set the menu bar to auto-hide **Always** and turn off
-**Automatically rearrange Spaces based on most recent use**. See
+**Automatically rearrange Spaces based on most recent use**. For extended displays, turn on **Displays have separate Spaces**. See
 [macOS settings](docs/macos-settings.md).
 
 10bucks relies on private macOS APIs and Hammerspoon internals. Other versions
@@ -24,23 +24,33 @@ are not supported. Startup discovery is best-effort: the chooser lists windows
 
 | Hyper + | Action |
 | --- | --- |
-| `Space` | Switch between stack and columns |
+| `Space` | Cycle stack → two columns → three columns |
 | `j` / `k` | Focus the next / previous window in the group |
 | `h` / `l` | Focus the left / right column |
-| `o` / `g` | Move the focused window to the other column / swap columns |
-| `[` / `]` / `=` | Move the divider left / right / reset it |
-| `r` | Reapply the layout |
-| `w` | Search discovered windows, including eligible minimized and native-fullscreen windows |
+| `u` | Transfer keyboard focus to the next screen without switching either visible Desktop |
+| `o` | Two columns: move to the other column immediately. Three columns: enter **MOVE**, release Hyper, then press plain **H/L** to move left/right without wrapping. Other 10bucks shortcuts, including Hyper+H/L, are ignored. **Esc** exits; changing desktops also exits. |
+| `g` | Two columns: swap immediately. Three columns: enter **SWAP**, release Hyper, then press **H/L** to swap whole columns left/right or **G** to swap with the previous column. **Esc** exits. |
+| `[` / `]` / `=` | Move a divider left / right / reset widths. In three columns, an outer window moves only its inner divider. For the middle window, `]` widens both sides equally and `[` narrows both. |
+| `r` | In columns, enter **RESIZE**, release Hyper, then press **H/L** to resize or **=** to reset. Other 10bucks shortcuts are ignored. **Esc** or switching desktops exits. In stack, reapply the layout. |
+| `w` | Open the layout chooser. Type to filter; use **↑/↓** and **Return**, or **Cmd+number** to pick a visible row. **Esc** cancels. |
+| `;` | Search discovered windows, including eligible minimized and native-fullscreen windows |
 | `'` | Return to the previous managed **window** |
 | `0` | Return to the previous **Space**, including a native-fullscreen Space |
 | `1`–`9` | Focus an existing regular Desktop by position, skipping fullscreen Spaces |
-| `n` / `p` / `d` | Next regular Desktop / previous regular Desktop by position / create a Desktop |
+| `n` / `p` | Next / previous regular Desktop by position |
+| `d` | DESKTOP mode: `1`–`9` sends, `d` creates, `n` creates and sends without following, `k` removes only a confirmed empty Desktop (off-screen windows shared with a surviving regular Desktop need not block it), Esc cancels |
+
+The companion Ghostty new-window and Chrome profile launchers call `:prepareWindowLaunch(bundleID)` **before** dispatching creation. A regular new window is placed on the initiating keyboard Desktop, not at the pointer or on a sibling window’s display. The adapter checks native ownership before admitting the moved window and targets it for keyboard focus. Existing windows, exclusions and creation-fullscreen rules are not relocated. Another input cancels the outstanding launch. Without a cooperating launcher, 10bucks can also place an exact new window observed on a different visible display while the keyboard still belongs to the intended Desktop. If another app takes keyboard control *before* creation, a pre-launch capture is necessary; 10bucks cannot infer the former destination after the fact.
+
+To **send without following**, press **Hyper+D**, release, then press the destination digit (`1`–`9`). Plain Hyper+digit still switches Desktops. SEND currently targets another existing regular Desktop on the same display. Mission Control opens briefly; let the gesture finish without moving the mouse. If 10bucks cannot identify a title-bar hit on the exact focused managed window, it refuses the move.
+
+With two displays, `h/j/k/l` navigate windows only on the Desktop that has keyboard focus. Digits count regular Desktops starting on the built-in screen; `0` returns to the last confirmed keyboard Space. Desktop creation (`Hyper+D`, then `d`) uses the screen with keyboard focus, including in closed-lid mode. `n` and `p` still operate on the configured built-in display and are unavailable when it is disconnected. In closed-lid mode the external bar numbers the regular Desktops macOS actually exposes, starting at 1. The chooser and previous-window shortcut are global.
 
 ## Install from a release ZIP
 
 From [GitHub Releases](https://github.com/caseneuve/10bucks/releases), download
 **`10bucks.spoon.zip`** from the release assets, not GitHub's **Source
-code** ZIP. The release ZIP already contains both native modules. If the asset
+code** ZIP. The release ZIP already contains the native modules. If the asset
 isn't available, [build from source](#build-and-install-from-source).
 
 Replacing an existing installation? Follow [Upgrade](#upgrade) instead. For a first install:
@@ -95,7 +105,7 @@ the built-in display UUID as above. Back up any previous Spoon and config
 before upgrading.
 
 With Hammerspoon fully quit, run `./scripts/install-local.sh` (or `just install`
-if you have `just`) from the repository root. This builds both native modules
+if you have `just`) from the repository root. This builds the native modules
 and replaces the installed Spoon without touching your config or launching
 Hammerspoon. Follow [Configure](#configure) for a fresh setup or legacy
 migration, then reopen Hammerspoon. See [release packaging](docs/RELEASING.md)

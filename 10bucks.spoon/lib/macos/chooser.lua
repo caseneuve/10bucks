@@ -32,7 +32,8 @@ function Adapter:_releaseFocusHook()
 end
 
 function Adapter.new(hs, choices, select, cancelled)
-  local self = setmetatable({ choices = choices, module = hs.chooser }, Adapter)
+  local dynamic = type(choices) == "function"
+  local self = setmetatable({ choices = dynamic and choices or function() return choices end, module = hs.chooser }, Adapter)
   self.chooser = hs.chooser.new(function(choice)
     if not self.chooser then return end -- hide during stop can complete synchronously
     -- Native hide/didClose precedes completion. On cancel observe AppKit's
@@ -45,9 +46,11 @@ function Adapter.new(hs, choices, select, cancelled)
     end
   end)
   -- Installed 1.1.1 query callbacks replace native substring filtering.
-  self.chooser:queryChangedCallback(function(query)
-    if self.chooser then self.chooser:choices(choices(query)) end
-  end)
+  if dynamic then
+    self.chooser:queryChangedCallback(function(query)
+      if self.chooser then self.chooser:choices(choices(query)) end
+    end)
+  end -- static choices use the native search field's filtering
   return self
 end
 

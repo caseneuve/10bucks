@@ -50,6 +50,31 @@ local function frames(intents)
 end
 
 return {
+  ["ENV-004 LAY-001 WIN-002: migrating a native Space keeps its layout and replaces frame scope"] = function()
+    local effects
+    local core = new(function(intents) effects = intents end)
+    assert(core:submit(bootstrapReady("A")))
+    assert(core:submit(bootstrapReady("B")))
+    assert(core:submit({ type = "CycleLayout" }))
+    assert(core:submit({ type = "ResizeRatioDelta", delta = .05 }))
+    local oldFrame = frames(effects)[1]
+    local before = core:state().coordinators["space-1"].layouts.columns
+    assert(core:submit({ type = "SpaceDisplayChanged", spaceId = "space-1", displayId = "external" }))
+    equal(#effects, 0)
+    assert(not core:frameIsCurrent(oldFrame))
+    core:setWorkArea({ x = -800, y = 32, w = 800, h = 500 })
+    assert(core:submit({ type = "Reflow" }))
+    local state, projected = core:state(), frames(effects)
+    local after = state.coordinators["space-1"].layouts.columns
+    equal(after.ratio, before.ratio)
+    equal(after.stacks[1].members[1], before.stacks[1].members[1])
+    equal(after.stacks[2].members[1], before.stacks[2].members[1])
+    equal(table.concat(state.manager.spaces["space-1"].memberIds, ","), "A,B")
+    equal(state.manager.windows.A.actualDisplayId, "external")
+    equal(projected[1].displayId, "external")
+    equal(projected[1].spaceId, "space-1")
+    equal(projected[1].frame.x, -800)
+  end,
   ["COL-006 WIN-002: returning right after moving a new window restores the previous right top"] = function()
     local effects
     local core = new(function(intents) effects = intents end)

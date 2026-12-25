@@ -106,14 +106,13 @@ function Model.validate(state)
       or type(window.readiness.resizable) ~= "boolean" or type(window.readiness.selfProcess) ~= "boolean") then
       return fail("window readiness is malformed")
     end
-    if not state.displays[window.actualDisplayId] or not state.spaces[window.actualSpaceId]
-      or state.spaces[window.actualSpaceId].displayId ~= window.actualDisplayId
+    if not validId(window.actualDisplayId) or not validId(window.actualSpaceId)
       or window.placementSpaceId ~= memberships[windowId] then
       return fail("window placement is malformed")
     end
     local placement = state.spaces[window.placementSpaceId]
-    if not placement or placement.displayId ~= window.actualDisplayId then
-      return fail("window membership must match its display and placement")
+    if not placement then
+      return fail("window membership must match its placement")
     end
   end
 
@@ -313,9 +312,17 @@ function Model.reduce(state, event)
 
   if event.type == "WindowReady" then
     if state.windows[event.id] then
-      if not event.tabOwners and not tabSelectionChanged(state.windows[event.id], event.tabGroup) then return state end
+      local window = state.windows[event.id]
+      local space = state.spaces[event.spaceId]
+      local confirmed = space and space.id == window.placementSpaceId and space.displayId == event.displayId
+        and (window.actualSpaceId ~= event.spaceId or window.actualDisplayId ~= event.displayId)
+      if not confirmed and not event.tabOwners and not tabSelectionChanged(window, event.tabGroup) then return state end
       local nextState = copy(state)
-      local changed = observeTabOwners(nextState, event)
+      if confirmed then
+        local nextWindow = nextState.windows[event.id]
+        nextWindow.actualDisplayId, nextWindow.actualSpaceId = event.displayId, event.spaceId
+      end
+      local changed = observeTabOwners(nextState, event) or confirmed
       if selectTab(nextState, nextState.windows[event.id], event.tabGroup) or changed then return nextState end
       return state
     end
@@ -326,6 +333,26 @@ function Model.reduce(state, event)
     selectTab(nextState, window, event.tabGroup)
     observeTabOwners(nextState, event)
     table.insert(nextState.spaces[window.placementSpaceId].memberIds, window.id)
+    requireValid(nextState)
+    return nextState
+  end
+
+  if event.type == "SpaceDisplayChanged" then
+    local space = state.spaces[event.spaceId]
+    if not space or not validId(event.displayId) or space.displayId == event.displayId then return state end
+    -- One Space per retained Core. The native Space identity, not its
+    -- attachment to a screen, owns all layout and membership state.
+    assert(state.displays[space.displayId].activeRegularSpaceId == space.id and not state.displays[event.displayId])
+    local nextState = copy(state)
+    nextState.displays[space.displayId] = nil
+    nextState.displays[event.displayId] = { id = event.displayId, activeRegularSpaceId = space.id }
+    nextState.spaces[space.id].displayId = event.displayId
+    nextState.focus.desiredBySpace[space.id].pending = false
+    for _, window in pairs(nextState.windows) do
+      if Model.isAvailable(window) and window.actualSpaceId == space.id and window.actualDisplayId == space.displayId then
+        window.actualDisplayId = event.displayId
+      end
+    end
     requireValid(nextState)
     return nextState
   end
@@ -371,6 +398,10 @@ function Model.reduce(state, event)
       local field = ({ WindowMinimized = "minimized", WindowRestored = "minimized", WindowEnteredNativeFullscreen = "nativeFullscreen", WindowExitedNativeFullscreen = "nativeFullscreen" })[event.type]
       local value = event.type == "WindowMinimized" or event.type == "WindowEnteredNativeFullscreen"
       if window.lifecycle[field] ~= value then window.lifecycle[field] = value; changed = true end
+      if event.type == "WindowEnteredNativeFullscreen" and validId(event.displayId) and validId(event.spaceId)
+        and (window.actualSpaceId ~= event.spaceId or window.actualDisplayId ~= event.displayId) then
+        window.actualDisplayId, window.actualSpaceId, changed = event.displayId, event.spaceId, true
+      end
     end
   elseif event.type == "ApplicationHidden" or event.type == "ApplicationUnhidden" then
     if not validId(event.pid) then error(event.type .. " requires a pid", 2) end

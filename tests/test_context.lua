@@ -6,20 +6,43 @@ local function spaces()
   return { data_managedDisplaySpaces = function() return { { ["Display Identifier"] = "built-in", ["Current Space"] = { ManagedSpaceID = 1 }, Spaces = { { ManagedSpaceID = 1, type = 0 } } } } end }
 end
 return {
+  ["ENV-004 SPACE-009: one topology snapshot maps each Space to its current display and work area"] = function()
+    local builtIn = screen({ x = 0, y = 0, w = 1000, h = 700 })
+    local external = screen({ x = -800, y = 50, w = 800, h = 500 })
+    external.getUUID = function() return "external" end
+    local native = spaces().data_managedDisplaySpaces()
+    native[2] = { ["Display Identifier"] = "external", ["Current Space"] = { ManagedSpaceID = 2 },
+      Spaces = { { ManagedSpaceID = 2, type = 0 }, { ManagedSpaceID = 3, type = 4 } } }
+    local reads = 0
+    local hs = { screen = { allScreens = function() return { external, builtIn } end },
+      spaces = { data_managedDisplaySpaces = function() reads = reads + 1; return native end } }
+    local context = Context.snapshot(hs, "built-in")
+    assert(reads == 1 and context.bySpace[1] == "built-in" and context.bySpace[3] == "external")
+    assert(context.regularSpaceId == 1 and context.byDisplay.external.regularSpaceId == 2)
+    assert(context.byDisplay.external.workArea.x == -800 and context.byDisplay.external.workArea.y == 82)
+    native[2].Spaces[2].ManagedSpaceID = 1
+    assert(not pcall(Context.snapshot, hs, "built-in"))
+    native[2] = nil
+    assert(not pcall(Context.snapshot, hs, "built-in"))
+  end,
   ["SPACE-004 CMD-006: asynchronous Space adapter invariant sequences"] = function()
     for name, test in pairs(require("tests.test_spaces")) do
       local ok, err = pcall(test); assert(ok, name .. ": " .. tostring(err))
     end
   end,
-  ["SPACE-009: owned Dock destruction snapshots once reattaches on replacement and detaches stale callbacks"] = function()
+  ["SPACE-009: Dock destruction publishes failed snapshots and reattaches without stale callbacks"] = function()
     local calls, boundaries, reads, stopped = 0, 0, 0, 0
+    local unavailable, latest, latestBoundary
     local observers, appCallback = {}, nil
     local app = { pid = function() return 7 end, bundleID = function() return "com.apple.dock" end }
     local selected = screen({ x = 0, y = 0, w = 1, h = 1 })
     local function watcher() return { start = function(self) return self end, stop = function() end } end
     local hs = { screen = { allScreens = function() return { selected } end, watcher = { new = watcher } }, spaces = spaces() }
     local snapshot = hs.spaces.data_managedDisplaySpaces
-    hs.spaces.data_managedDisplaySpaces = function() reads = reads + 1; return snapshot() end
+    hs.spaces.data_managedDisplaySpaces = function()
+      reads = reads + 1
+      if not unavailable then return snapshot() end
+    end
     hs.spaces.watcher = { new = watcher }
     hs.application = { applicationsForBundleID = function() return { app } end,
       watcher = { launched = 1, terminated = 2, new = function(cb) appCallback = cb; return watcher() end } }
@@ -28,11 +51,18 @@ return {
         start = function(self) return self end, stop = function() stopped = stopped + 1 end }
       observers[#observers + 1] = observer; return observer
     end } }
-    local subscription = Context.watch(hs, "built-in", function(context) calls = calls + 1; assert(context.nativeSpaceId == 1) end,
-      function(context) boundaries = boundaries + 1; assert(context.nativeSpaceId == 1) end)
-    observers[1].cb(nil, nil, "AXUIElementDestroyed"); assert(calls == 1 and boundaries == 1 and reads == 1)
-    appCallback(nil, 2, app); appCallback(nil, 1, app)
-    assert(#observers == 2 and stopped == 1)
+    local subscription = Context.watch(hs, "built-in", function(context) calls = calls + 1; latest = context end,
+      function(context) boundaries = boundaries + 1; latestBoundary = context end)
+    observers[1].cb(nil, nil, "AXUIElementDestroyed")
+    assert(calls == 1 and boundaries == 1 and reads == 1 and latest.nativeSpaceId == 1 and latestBoundary == latest)
+    unavailable = true
+    observers[1].cb(nil, nil, "AXUIElementDestroyed")
+    assert(calls == 2 and boundaries == 2 and reads == 2 and latest == nil and latestBoundary == nil)
+    assert(subscription.status().dockBoundaryError)
+    appCallback(nil, 2, app)
+    unavailable = false
+    appCallback(nil, 1, app)
+    assert(#observers == 2 and stopped == 1 and calls == 4 and latest.nativeSpaceId == 1)
     local before = calls; observers[1].cb(nil, nil, "AXUIElementDestroyed"); assert(calls == before)
     subscription.detach(); observers[2].cb(nil, nil, "AXUIElementDestroyed"); assert(calls == before and stopped == 2)
   end,

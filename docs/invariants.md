@@ -20,7 +20,11 @@ The required settings in [`macos-settings.md`](macos-settings.md) are user respo
 
 ### ENV-004 — Explicit display identity
 
-Although MVP accepts only the built-in display, core state, Space records, layout context, work areas, and bar adapter ownership MUST carry explicit display identity. Core/layout code MUST NOT depend on a global “main screen.” Multi-display behavior itself remains deferred.
+Core state, Space records, layout context, work areas, and bar ownership carry explicit display identity. A native Space ID identifies a Desktop; its number and owning display may change. The layout of a moved Desktop follows its identity, not its old screen position.
+
+**Target for extended displays with separate Spaces:** each screen has a visible Space; exactly one Space receives keyboard input. Local window navigation (`h/j/k/l`) uses only that keyboard Space and must leave the keyboard there. Unknown scope or an unsafe target means no focus effect; a refused request must not change the starting selection for the next key. The same restriction applies to local focus recovery. Making another Desktop visible is not proof of keyboard transfer.
+
+An explicit screen switch transfers the keyboard to the other screen's already-visible Space without changing either visible Space. Numbered Desktop selection uses regular Desktops in connected display order, built-in first when present. Closing the lid must not invalidate an otherwise complete external-only topology. Bars, window ownership, layout geometry and keyboard scope follow the surviving displays and native Spaces. `0` returns to the previous distinct confirmed keyboard Space (SPACE-005); a visible thumbnail is not confirmation. The chooser and previous-window command remain explicitly global. None of these commands changes the layout's definition of a neighbor.
 
 ## State and transactions
 
@@ -86,7 +90,7 @@ A managed window manually moved to another regular Space MUST be removed from it
 
 ### WIN-007 — Same-Space manual frame drift
 
-Dragging/resizing a tiled window on the same Space MUST NOT trigger immediate resistance. Its canonical frame is reapplied at the next layout synchronization boundary: managed focus change, 10bucks layout/focus command, create/destroy/restore, Space activation, or explicit reflow.
+Dragging/resizing a tiled window on the same Space MUST NOT trigger immediate resistance. Its canonical frame is reapplied at the next layout synchronization boundary: managed focus change, 10bucks layout/focus command, create/destroy/restore, Space activation, or explicit reflow. When a managed window joins a visible Desktop or its layout changes, every available layout member, including those behind another window, must fit its projected frame without requiring a navigation key. This does not authorize raising windows or changing keyboard focus to repair geometry.
 
 ### WIN-008 — No app-specific source policy
 
@@ -100,7 +104,7 @@ Every regular Space owns its active layout and layout-owned state independently.
 
 ### LAY-002 — Relative layout cycling
 
-`cycleLayout` MUST find the current layout in the configured unique ordered list, select the next entry, and wrap. It MUST NOT select the current/first layout as a naive first step.
+`cycleLayout` MUST find the current layout in the configured unique ordered list, select the next entry, and wrap. It MUST NOT select the current/first layout as a naive first step. Hyper+W opens a native searchable chooser of stack, two columns and three columns without cycling. Typing filters the list; Up/Down and Return or Cmd+number select a displayed row. Apply only on the initiating keyboard Desktop; Esc or a keyboard Desktop change cancels. The window chooser uses Hyper+semicolon.
 
 ### LAY-003 — Inactive layout retention and focus continuity
 
@@ -117,6 +121,10 @@ Stack layout has one stable stack. Every currently available member receives the
 ### STACK-002 — Stack navigation
 
 `j`/`k` cycles available members in stable order with wraparound. Minimized, hidden, and native-fullscreen members are skipped without changing durable order.
+
+### COL-011 — Three-column mode
+
+The third layout retains its own assignments. Up to three occupied stacks start at equal widths. For an outer column, `[` / `]` move its inner divider left / right by 5% of usable width. For the middle column, `]` grows and `[` shrinks total width by the same step, split equally between the two edges. The midpoint stays fixed, including when any of the three columns reaches its minimum. With three visible stacks each retains at least 20%; with two the normal 30–70% divider is retained separately. `=` resets both geometries. Positions are physical, retained per Desktop, with the same outer and inter-column gaps. H/L focus the adjacent visible stack without wrapping; J/K remain within the active stack. Directional movement uses the actually focused managed member and the adjacent visible destination; COL-006 refill rules apply to that pair, except that two singly occupied visible stacks exchange their available windows. Hidden members remain assigned and there is no wrap at the outer edge. In three columns Hyper+G enters SWAP without changing frames. Plain H/L swap the focused whole stack with the adjacent visible column without wrapping; plain G swaps it with the previously focused visible column on this Desktop. In two columns Hyper+G remains an immediate swap. Within-column focus and unconfirmed requests do not change the partner. Without a valid partner, use the next visible column to the right, otherwise the left. Focus follows the stack and G again undoes the swap. In two-column mode Hyper+O immediately moves to the other stack. In three-column mode it enters move mode without moving a window: bare H/L move left/right, with a persistent MOVE indicator on the keyboard Desktop. Hyper+R in either column layout enters RESIZE without changing geometry. Plain H/L perform the existing left/right divider adjustments and plain = resets widths without exiting. In stack layout Hyper+R remains reflow. While a mode is active, other 10bucks hotkeys are ignored without exiting, including Hyper+H/L. Escape, manager stop, or loss/change of keyboard Desktop ends the mode without undo.
 
 ### COL-001 — Column structure
 
@@ -242,7 +250,7 @@ Numbered desktop shortcuts focus an existing regular desktop. They MUST NOT crea
 
 ### SPACE-003 — Dedicated creation command
 
-A separate configurable command creates one next contiguous native regular desktop and focuses it. It does not create gaps or multiple intermediate desktops.
+A separate configurable command creates one next contiguous native regular desktop on the display with keyboard focus and focuses it. If keyboard scope is uncertain, it does not create on another display. It does not create gaps or multiple intermediate desktops.
 
 ### SPACE-004 — Cyclic positional navigation
 
@@ -258,7 +266,7 @@ Native Space topology/membership is authoritative. Removing a Space deletes its 
 
 ### SPACE-007 — Empty deletion
 
-Deletion starts only when a POC-validated native observation says the current regular Space has no ordinary application windows. Excluded/future-floating ordinary windows count as non-empty; system overlays/transient surfaces do not. A former member currently in a native fullscreen Space does not make its old regular Space non-empty.
+Plain K in DESKTOP mode requests empty-only deletion, never a merge. A destination on another display that would leave the source visible cannot deactivate it and is ineligible. Deletion starts only when a POC-validated native observation says the current regular Space has no ordinary application windows. Excluded/future-floating ordinary windows count as non-empty; system overlays/transient surfaces do not. The sole non-shell exception is a window confirmed off screen while the source still has keyboard focus and also assigned to a different regular Desktop. Before removal, recheck its exact window/owning process, off-screen status, and that same surviving regular owner. A new exemption after departure, missing inventory, a visible ordinary window, or an exclusively owned hidden/minimized window blocks deletion. A former member currently in a native fullscreen Space does not make its old regular Space non-empty.
 
 ### SPACE-008 — Deletion destination
 
@@ -276,6 +284,8 @@ Manual Space reorder/create/delete and manual window-to-Space movement MUST upda
 
 ### SPACE-010 — Keyboard move without following
 
+Hyper+D enters DESKTOP mode on the initiating keyboard Space. A plain digit 1–9 sends, plain D creates, and Esc cancels. N appends a regular Desktop on the same display and sends only the focused managed window, without following. No eligible source means no creation. Each choice exits the mode. Other manager shortcuts are inert while it is active; a keyboard Space change revokes it. Plain Hyper+digit outside the mode remains navigation.
+
 A move-to-desktop command targets the actually focused managed window on the current regular desktop and an existing regular desktop position. It moves the window without activating the destination, integrates it into that desktop's layout, and tiles it there. Source focus recovery MUST use the same source-stack/column preference as focused destruction (FOCUS-004 and COL-005). Destination admission MUST NOT request focus across Spaces. The old source column/slot does not follow the window; the confirmed native destination receives normal layout admission. Moving to the current desktop is a no-op; a missing destination never creates a desktop. Native-fullscreen windows and fullscreen/tiled destination Spaces are outside this command's initial scope. Native movement and inactive-desktop frame application require recorded evidence before implementation relies on them.
 
 ## Rules
@@ -291,6 +301,10 @@ Default eligibility is based on generic AX role/subrole/modal/move/resize capabi
 ### RULE-003 — Predicate boundary
 
 Optional predicates receive immutable normalized metadata. They MUST NOT receive an `hs.window` or perform hidden global scans through the rule engine.
+
+### SPAWN-001 — Keyboard Desktop at launch
+
+For user-requested creation of an ordinary managed window, the intended owner is the regular Space and display with keyboard control **before** dispatch. Neither subsequent application activation, pointer position nor callback-time keyboard state substitutes for that intent. Native sole Space ownership, display and exact keyboard window must agree for a successful placement. Never move an existing sibling, infer creation from a snapshot, override a creation rule, or switch either visible Desktop to manufacture success. When identity or destination authority is uncertain, withhold movement.
 
 ### RULE-004 — Bootstrap is not creation
 
@@ -340,7 +354,7 @@ The macOS menu bar is configured to auto-hide. Pointer entry into the custom top
 
 ### BAR-003 — Content
 
-The bar shows active layout, regular desktop positions, actual focused window title/application, available position/count in the current managed stack, date/time, and battery percentage when available.
+A title and app icon apply only to the confirmed Space of the actual focus observation. An empty Desktop must not inherit them from the previous Desktop on the same display. The bar shows active layout, regular desktop positions, actual focused window title/application, available position/count in the current managed stack, date/time, and battery percentage when available.
 
 ### BAR-004 — Actual focus title
 
@@ -430,4 +444,4 @@ The following are not MVP invariants:
 
 ## Current delivery priority
 
-The current user-approved remaining order is recorded in [`development-roadmap.md`](development-roadmap.md). Existing-desktop switching (positions 1–9 and previous-desktop on 0) comes first, then creation and configured rules. Keyboard move-to-desktop without following and desktop deletion are deferred by the October 11 decision; SPACE-010 and SPACE-007/008 remain their future target contracts, not implemented or waived safeguards. Positions beyond nine remain reachable through cyclic navigation; 0 is not position ten.
+The current user-approved remaining order is recorded in [`development-roadmap.md`](development-roadmap.md). Existing-desktop switching (positions 1–9 and previous-desktop on 0) comes first, then creation and configured rules. The later DESKTOP prefix reactivates SPACE-010 and SPACE-007/008; merge is separate and deferred. Positions beyond nine remain reachable through cyclic navigation; 0 is not position ten.

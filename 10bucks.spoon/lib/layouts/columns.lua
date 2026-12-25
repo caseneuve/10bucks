@@ -1,5 +1,4 @@
--- Pure columns layout. `stacks` is ordered by physical direction: left then
--- right. Unavailable members stay managed; visible-column loss rebalances
+-- Pure two- and three-column layouts. `stacks` is ordered left to right. Unavailable members stay managed; visible-column loss rebalances
 -- available survivors in the reducer, never in projection.
 local Columns = { id = "columns" }
 
@@ -90,8 +89,9 @@ end
 local function copyState(state, stacks, activeStack, ratio)
   return {
     stacks = stacks or copyStacks(state.stacks),
-    activeStack = activeStack,
+    activeStack = activeStack, confirmedGroup = state.confirmedGroup, previousGroup = state.previousGroup,
     ratio = ratio == nil and state.ratio or ratio,
+    leftDivider = state.leftDivider, rightDivider = state.rightDivider,
   }
 end
 
@@ -169,6 +169,57 @@ local function rebalanceAvailable(state, context, recoverSource)
   return copyState(state, stacks, active or source)
 end
 
+-- Three-column mode fills holes without changing the order of unaffected stacks.
+local function fillThree(state, context, recover)
+  local stacks = copyStacks(state.stacks)
+  local available = context.availableMembers or {}
+  local activeId = state.activeStack and state.stacks[state.activeStack].selectedId
+  local changed = false
+  for dest = 1, 3 do
+    if not stacks[dest] or not stackHasAvailable(stacks[dest], available) then
+      for _, donor in ipairs(stacks) do
+        local count, at = 0, nil
+        for i, id in ipairs(donor.members) do
+          if available[id] then
+            count = count + 1
+            if id ~= donor.selectedId then at = i end
+          end
+        end
+        if count > 1 then
+          local id = table.remove(donor.members, at)
+          local target = stacks[dest] or { members = {} }
+          stacks[dest] = target
+          target.members[#target.members + 1], target.selectedId = id, id
+          changed = true
+          break
+        end
+      end
+    end
+  end
+  local active = recover and stacks[recover] and stackHasAvailable(stacks[recover], available) and recover
+    or stackIndexForMember({ stacks = stacks }, activeId)
+  if active and not stackHasAvailable(stacks[active], available) then
+    for i, stack in ipairs(stacks) do if stackHasAvailable(stack, available) then active = i; break end end
+  end
+  if not changed and active == state.activeStack then return state end
+  return copyState(state, stacks, active)
+end
+
+local function normalize(state, context, recover)
+  if context.config.maxColumns == 3 then return fillThree(state, context, recover) end
+  return rebalanceAvailable(state, context, recover)
+end
+
+function Columns.neighbor(state, delta, availability, from)
+  local i = from or state.activeStack
+  if not i then return end
+  repeat
+    i = i + delta
+    if not state.stacks[i] then return end
+  until stackHasAvailable(state.stacks[i], availability)
+  return i
+end
+
 local function requireValid(state, memberIds, context, level)
   local valid, err = Columns.validate(state, memberIds, context)
   if not valid then error(err, level or 3) end
@@ -178,7 +229,8 @@ function Columns.validate(state, memberIds, context)
   if not plain(state) then return false, "columns state must contain plain, acyclic Lua values" end
   if type(state) ~= "table" or type(state.stacks) ~= "table" then return false, "columns state is malformed" end
   for key in pairs(state) do
-    if key ~= "stacks" and key ~= "activeStack" and key ~= "ratio" then return false, "columns state is malformed" end
+    if key ~= "stacks" and key ~= "activeStack" and key ~= "ratio"
+      and not (context and context.config and context.config.maxColumns == 3 and (key == "confirmedGroup" or key == "previousGroup" or key == "leftDivider" or key == "rightDivider")) then return false, "columns state is malformed" end
   end
   local expected, memberError = memberSet(memberIds)
   if not expected then return false, memberError end
@@ -188,8 +240,18 @@ function Columns.validate(state, memberIds, context)
     return false, "columns ratio is outside configured bounds"
   end
 
+  if context.config.maxColumns == 3 then
+    local l, r = state.leftDivider, state.rightDivider
+    if type(l) ~= "number" or type(r) ~= "number" or not (l >= .2 and r <= .8 and r - l >= .2 - 1e-12) then
+      return false, "invalid three-column dividers"
+    end
+  end
   local count = arrayLength(state.stacks)
-  if count == nil or count > 2 then return false, "columns stacks must be a plain dense array of at most two stacks" end
+  if count == nil or count > (context.config.maxColumns or 2) then return false, "invalid column stack count" end
+  for _, key in ipairs({ "confirmedGroup", "previousGroup" }) do
+    local i = state[key]
+    if i ~= nil and (type(i) ~= "number" or i % 1 ~= 0 or i < 1 or i > count) then return false, "invalid swap history" end
+  end
   if count == 0 then
     if next(expected) ~= nil or state.activeStack ~= nil then return false, "empty columns state has invalid members or active stack" end
     return true
@@ -248,9 +310,13 @@ function Columns.initialState(memberIds, context)
     stacks[1] = { members = { memberIds[1] }, selectedId = memberIds[1] }
   elseif count >= 2 then
     local left = {}
-    for index = 1, count - 1 do left[index] = memberIds[index] end
+    local groups = math.min(count, context.config.maxColumns or 2)
+    for index = 1, count - groups + 1 do left[index] = memberIds[index] end
     stacks[1] = { members = left, selectedId = left[#left] }
-    stacks[2] = { members = { memberIds[count] }, selectedId = memberIds[count] }
+    for i = 2, groups do
+      local id = memberIds[count - groups + i]
+      stacks[i] = { members = { id }, selectedId = id }
+    end
   end
   -- New groups inherit their most recent available managed focus, not z-order
   -- or a reordering of admission membership. Existing layout states retain their
@@ -267,6 +333,11 @@ function Columns.initialState(memberIds, context)
     end
   end
   local state = { stacks = stacks, activeStack = activeStack, ratio = config.default }
+  if context.config.maxColumns == 3 then
+    state.leftDivider, state.rightDivider = 1/3, 2/3
+    state = fillThree(state, context)
+    state.confirmedGroup = stackIndexForMember(state, context.actualMemberId)
+  end
   requireValid(state, memberIds, context, 2)
   return state
 end
@@ -295,7 +366,7 @@ function Columns.reduce(state, event, context)
   if not config then error(configError, 2) end
 
   if event.type == "AvailabilityChanged" then
-    return rebalanceAvailable(state, context, event.recoverSource and event.sourceGroup or nil)
+    return normalize(state, context, event.recoverSource and event.sourceGroup or nil)
   end
 
   if event.type == "Synchronize" then
@@ -314,7 +385,7 @@ function Columns.reduce(state, event, context)
     if context and validId(context.focusedMemberId) and stackIndexForMember(nextState, context.focusedMemberId) then
       nextState = Columns.reduce(nextState, { type = "ManagedFocusObserved", memberId = context.focusedMemberId }, context)
     end
-    return rebalanceAvailable(nextState, context)
+    return normalize(nextState, context)
   end
 
   if event.type == "Admit" then
@@ -324,6 +395,18 @@ function Columns.reduce(state, event, context)
     if #stacks == 0 then
       stacks[1] = { members = { event.memberId }, selectedId = event.memberId }
       return copyState(state, stacks, 1)
+    end
+    if context.config.maxColumns == 3 then
+      local dest = state.activeStack
+      if isAvailable(context.availableMembers, event.memberId) then
+        for i = 1, 3 do
+          if not stacks[i] or not stackHasAvailable(stacks[i], context.availableMembers) then dest = i; break end
+        end
+      end
+      local stack = stacks[dest] or { members = {} }
+      stacks[dest] = stack
+      stack.members[#stack.members + 1], stack.selectedId = event.memberId, event.memberId
+      return copyState(state, stacks, dest)
     end
     if #stacks == 1 then
       stacks[2] = { members = { event.memberId }, selectedId = event.memberId }
@@ -360,14 +443,20 @@ function Columns.reduce(state, event, context)
       if #stacks == 0 then
         active = nil
       else
-        active = 1
+        active = math.min(active - (active > stackIndex and 1 or 0), #stacks)
       end
     else
       if stack.selectedId == event.memberId then stack.selectedId = stack.members[#stack.members] end
       if event.recoverSource == true then active = stackIndex end
     end
     local nextState = copyState(state, stacks, active)
-    return rebalanceAvailable(nextState, context, removedActiveStack and stackIndex or nil)
+    if #stack.members == 0 then
+      for _, key in ipairs({ "confirmedGroup", "previousGroup" }) do
+        local i = state[key]
+        if i and i >= stackIndex then nextState[key] = i > stackIndex and i - 1 or nil end
+      end
+    end
+    return normalize(nextState, context, removedActiveStack and stackIndex or nil)
   end
 
   if event.type == "RecoverSource" then
@@ -396,10 +485,13 @@ function Columns.reduce(state, event, context)
     local stackIndex = stackIndexForMember(state, event.memberId)
     if not stackIndex then return state end
     local stack = state.stacks[stackIndex]
-    if state.activeStack == stackIndex and stack.selectedId == event.memberId then return state end
+    local visit = context.config.maxColumns == 3 and event.confirmed and stackIndex ~= state.confirmedGroup
+    if not visit and state.activeStack == stackIndex and stack.selectedId == event.memberId then return state end
     local stacks = copyStacks(state.stacks)
     stacks[stackIndex].selectedId = event.memberId
-    return copyState(state, stacks, stackIndex)
+    local result = copyState(state, stacks, stackIndex)
+    if visit then result.previousGroup, result.confirmedGroup = state.confirmedGroup, stackIndex end
+    return result
   end
 
   if event.type == "FocusNext" or event.type == "FocusPrevious" then
@@ -424,8 +516,8 @@ function Columns.reduce(state, event, context)
   end
 
   if event.type == "FocusLeftGroup" or event.type == "FocusRightGroup" then
-    local destination = event.type == "FocusLeftGroup" and 1 or 2
-    if #state.stacks < destination then return state end
+    local destination = Columns.neighbor(state, event.type == "FocusLeftGroup" and -1 or 1, context.availableMembers)
+    if not destination then return state end
     local stack = state.stacks[destination]
     -- Direction is physical and idempotent. The focus request does not
     -- overwrite retained selection; matching actual focus updates it.
@@ -435,27 +527,44 @@ function Columns.reduce(state, event, context)
   end
 
   if event.type == "MoveFocusedToOther" then
-    if #state.stacks ~= 2 then return state, "requires-two-columns" end
+    if not event.delta and (context.config.maxColumns == 3 or #state.stacks ~= 2) then return state, "requires-two-columns" end
     -- COL-006/FOCUS-002: composition supplies the actual authorized member.
     local sourceIndex = event.memberId and stackIndexForMember(state, event.memberId)
     if not sourceIndex then return state, "unknown-member" end
-    local destinationIndex = sourceIndex == 1 and 2 or 1
+    local destinationIndex
+    if event.delta == nil then destinationIndex = sourceIndex == 1 and 2 or 1
+    elseif event.delta == -1 or event.delta == 1 then destinationIndex = Columns.neighbor(state, event.delta, context.availableMembers, sourceIndex) end
+    if not destinationIndex then return state, "no-adjacent-column" end
     local source = state.stacks[sourceIndex]
-    if #source.members == 1 then
+    local sole = #source.members == 1
+    if context.config.maxColumns == 3 then
+      sole = true
+      for _, id in ipairs(source.members) do
+        if id ~= event.memberId and isAvailable(context.availableMembers, id) then sole = false; break end
+      end
+    end
+    if sole then
       local destination = state.stacks[destinationIndex]
-      local replacementIndex
+      local replacementIndex, selectedPeerIndex
       for index = #destination.members, 1, -1 do
         local memberId = destination.members[index]
-        if memberId ~= destination.selectedId and isAvailable(context.availableMembers, memberId) then
-          replacementIndex = index
-          break
+        if isAvailable(context.availableMembers, memberId) then
+          if memberId ~= destination.selectedId then replacementIndex = index; break end
+          selectedPeerIndex = index
         end
       end
+      -- Directional moves in three-column mode can exchange the only two
+      -- visible members. Keep unavailable members in their physical slots.
+      local exchange = not replacementIndex and context.config.maxColumns == 3 and selectedPeerIndex
+      replacementIndex = replacementIndex or exchange
       if not replacementIndex then return state, "no-eligible-replacement" end
       local stacks = copyStacks(state.stacks)
       local replacementId = table.remove(stacks[destinationIndex].members, replacementIndex)
-      stacks[sourceIndex] = { members = { replacementId }, selectedId = replacementId }
-      table.insert(stacks[destinationIndex].members, 1, event.memberId)
+      for i, id in ipairs(source.members) do
+        if id == event.memberId then stacks[sourceIndex].members[i] = replacementId; break end
+      end
+      stacks[sourceIndex].selectedId = replacementId
+      table.insert(stacks[destinationIndex].members, exchange or 1, event.memberId)
       stacks[destinationIndex].selectedId = event.memberId
       return copyState(state, stacks, destinationIndex)
     end
@@ -474,25 +583,73 @@ function Columns.reduce(state, event, context)
   end
 
   if event.type == "SwapGroups" then
+    if context.config.maxColumns == 3 then
+      local from = stackIndexForMember(state, context.actualMemberId) or state.activeStack
+      if not from or not stackHasAvailable(state.stacks[from], context.availableMembers) then return state, "no-visible-source" end
+      local to
+      if event.delta ~= nil then
+        if event.delta ~= -1 and event.delta ~= 1 then return state, "invalid-direction" end
+        to = Columns.neighbor(state, event.delta, context.availableMembers, from)
+      else
+        to = state.previousGroup
+        if not to or to == from or not stackHasAvailable(state.stacks[to], context.availableMembers) then
+          to = Columns.neighbor(state, 1, context.availableMembers, from) or Columns.neighbor(state, -1, context.availableMembers, from)
+        end
+      end
+      if not to then return state, "no-visible-partner" end
+      local stacks = copyStacks(state.stacks)
+      stacks[from], stacks[to] = stacks[to], stacks[from]
+      local result = copyState(state, stacks, to)
+      result.previousGroup, result.confirmedGroup = from, to
+      return result
+    end
     if #state.stacks ~= 2 then return state end
     local stacks = { copyStack(state.stacks[2]), copyStack(state.stacks[1]) }
     return copyState(state, stacks, state.activeStack == 1 and 2 or 1)
   end
 
   if event.type == "ResizeRatio" or event.type == "ResizeRatioDelta" then
+    local field, low, high = "ratio", config.min, config.max
+    if context.config.maxColumns == 3 then
+      local count = 0
+      for _, stack in ipairs(state.stacks) do if stackHasAvailable(stack, context.availableMembers) then count = count + 1 end end
+      if count < 2 then return state end
+      if count == 3 then
+        local active = stackIndexForMember(state, context.actualMemberId) or state.activeStack
+        if active == 2 and event.type == "ResizeRatioDelta" then
+          local delta = event.delta
+          if type(delta) ~= "number" or delta ~= delta then error("ResizeRatioDelta requires a numeric delta", 2) end
+          -- Keep the midpoint fixed, including when either outer column hits its minimum.
+          local left, right = state.leftDivider, state.rightDivider
+          local step = math.max(math.min(0, (.2 - (right - left)) / 2),
+            math.min(delta / 2, left - .2, .8 - right))
+          if math.abs(step) < 1e-12 then return state end
+          local nextState = copyState(state, nil, state.activeStack)
+          nextState.leftDivider, nextState.rightDivider = left - step, right + step
+          return nextState
+        end
+        if active == 1 then field, low, high = "leftDivider", .2, state.rightDivider - .2
+        else field, low, high = "rightDivider", state.leftDivider + .2, .8 end
+      end
+    end
     local ratio = event.ratio
     if event.type == "ResizeRatioDelta" then
       if type(event.delta) ~= "number" or event.delta ~= event.delta then error("ResizeRatioDelta requires a numeric delta", 2) end
-      ratio = math.max(config.min, math.min(config.max, state.ratio + event.delta))
+      ratio = math.max(low, math.min(high, state[field] + event.delta))
     end
     if type(ratio) ~= "number" or ratio ~= ratio then error("ResizeRatio requires a numeric ratio", 2) end
-    if ratio < config.min or ratio > config.max or ratio == state.ratio then return state end
-    return copyState(state, nil, state.activeStack, ratio)
+    if ratio < low or ratio > high or ratio == state[field] then return state end
+    local nextState = copyState(state, nil, state.activeStack)
+    nextState[field] = ratio
+    return nextState
   end
 
   if event.type == "ResetRatio" then
-    if state.ratio == config.default then return state end
-    return copyState(state, nil, state.activeStack, config.default)
+    local three = context.config.maxColumns == 3
+    if state.ratio == config.default and (not three or (state.leftDivider == 1/3 and state.rightDivider == 2/3)) then return state end
+    local nextState = copyState(state, nil, state.activeStack, config.default)
+    if three then nextState.leftDivider, nextState.rightDivider = 1/3, 2/3 end
+    return nextState
   end
 
   error("unsupported columns event: " .. event.type, 2)
@@ -519,15 +676,26 @@ function Columns.project(state, availability, workArea, context)
   if type(gap) ~= "number" or not (gap >= 0 and gap < math.huge) then
     error("columns columnGap must be finite nonnegative points", 2)
   end
-  gap = math.min(gap, math.max(0, workArea.w / (availableCount == 2 and 3 or 2)),
+  local gutters = math.max(2, availableCount + 1)
+  gap = math.min(gap, math.max(0, workArea.w / gutters),
     math.max(0, workArea.h / 2))
   local x, y, height = workArea.x + gap, workArea.y + gap, math.max(0, workArea.h - 2 * gap)
-  local width = math.max(0, workArea.w - (availableCount == 2 and 3 or 2) * gap)
-  local intents = {}
+  local width = math.max(0, workArea.w - gutters * gap)
+  local intents, visibleIndex = {}, 0
   for index, stack in ipairs(state.stacks) do
     if availableStacks[index] then
       local frame
-      if availableCount == 1 then frame = { x = x, y = y, w = width, h = height }
+      if context.config.maxColumns == 3 then
+        visibleIndex = visibleIndex + 1
+        local w = width
+        if availableCount == 2 then w = visibleIndex == 1 and width * state.ratio or width - width * state.ratio
+        elseif availableCount == 3 then
+          local a, b = width * state.leftDivider, width * state.rightDivider
+          w = index == 1 and a or (index == 2 and b - a or width - b)
+        end
+        frame = { x = x, y = y, w = w, h = height }
+        x = x + w + gap
+      elseif availableCount == 1 then frame = { x = x, y = y, w = width, h = height }
       elseif index == 1 then frame = { x = x, y = y, w = width * state.ratio, h = height }
       else frame = { x = x + width * state.ratio + gap, y = y, w = width * (1 - state.ratio), h = height } end
       for _, memberId in ipairs(stack.members) do

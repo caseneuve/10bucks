@@ -11,11 +11,11 @@ local LIGHT = { background = { red = .94, green = .95, blue = .97, alpha = .65 }
 local function frame(frame) return { x = frame.x, y = frame.y, w = frame.w, h = frame.h } end
 -- BAR-004: this small pure reducer is composition-owned actual presentation,
 -- not managed selection/history and never an admission path.
-function Bar.reduceActual(actual, event)
+function Bar.reduceActual(actual, event, spaceId)
   actual = actual or {}
   if event.type == "ActualFocusChanged" then
     if event.id == nil then return {} end
-    return { id = event.id, title = type(event.title) == "string" and event.title or nil,
+    return { id = event.id, displayId = event.displayId, spaceId = spaceId, title = type(event.title) == "string" and event.title or nil,
       applicationName = type(event.applicationName) == "string" and event.applicationName or nil,
       bundleID = type(event.bundleID) == "string" and event.bundleID or nil,
       applicationPid = event.applicationPid, windowResource = event.resource,
@@ -25,14 +25,14 @@ function Bar.reduceActual(actual, event)
   local matchingWindow = event.presentationResource == nil and event.resource == actual.windowResource
   local matchingPresentation = event.presentationResource ~= nil and event.presentationResource == actual.presentationResource
   if event.type == "WindowTitleChanged" and actual.id == event.id and (matchingWindow or matchingPresentation) then
-    return { id = actual.id, title = event.title, applicationName = actual.applicationName,
+    return { id = actual.id, displayId = actual.displayId, spaceId = actual.spaceId, title = event.title, applicationName = actual.applicationName,
       bundleID = actual.bundleID, applicationPid = actual.applicationPid, windowResource = actual.windowResource,
       appResource = actual.appResource, presentationResource = actual.presentationResource,
       nativeFullscreen = actual.nativeFullscreen == true }
   end
   if event.id == actual.id and (matchingWindow or matchingPresentation)
     and (event.type == "WindowEnteredNativeFullscreen" or event.type == "WindowExitedNativeFullscreen") then
-    return { id = actual.id, title = actual.title, applicationName = actual.applicationName,
+    return { id = actual.id, displayId = actual.displayId, spaceId = actual.spaceId, title = actual.title, applicationName = actual.applicationName,
       bundleID = actual.bundleID, applicationPid = actual.applicationPid, windowResource = actual.windowResource,
       appResource = actual.appResource, presentationResource = actual.presentationResource,
       nativeFullscreen = event.type == "WindowEnteredNativeFullscreen" }
@@ -61,19 +61,29 @@ end
 function Bar.view(input)
   local context, positions, status = input.context, input.context.regularPositions or {}, input.status or {}
   return { displayId = context.displayId, frame = frame(context.barFrame), visible = context.regularSpaceId ~= nil and input.actual.nativeFullscreen ~= true,
-    layout = input.layout or "stack", regularPositions = positions, activeSpaceId = context.regularSpaceId,
+    modeLabel = input.modeLabel, layout = input.layout or "stack", regularPositions = positions, desktopOffset = input.desktopOffset or 0, activeSpaceId = context.regularSpaceId,
     actual = input.actual or {}, position = status.position, count = status.count or 0,
     timestamp = input.timestamp, dark = input.dark == true, batteryPercentage = input.batteryPercentage, batteryCharging = input.batteryCharging }
 end
 
 local function desktopText(view)
   local labels = {}
-  for index, spaceId in ipairs(view.regularPositions) do labels[#labels + 1] = spaceId == view.activeSpaceId and "[" .. index .. "]" or tostring(index) end
+  for index, spaceId in ipairs(view.regularPositions) do
+    local number = index + (view.desktopOffset or 0)
+    labels[#labels + 1] = spaceId == view.activeSpaceId and "[" .. number .. "]" or tostring(number)
+  end
   return #labels > 0 and table.concat(labels, " ") .. " · " or ""
 end
 local function icon(layout, color)
   local y = ICON_OFFSET + math.max(0, TOP_PADDING + math.max(0, ((HEIGHT - TOP_PADDING) - 11) / 2) - 5)
   local function outline(value) return { type = "rectangle", action = "stroke", frame = value, strokeColor = color, strokeWidth = 1.5 } end
+  if layout == "threeColumns" then
+    local icon = { outline({ x = 12, y = y, w = 13, h = 11 }) }
+    for _, x in ipairs({ 16, 20 }) do
+      icon[#icon + 1] = { type = "rectangle", action = "fill", frame = { x = x, y = y + 1, w = 1, h = 9 }, fillColor = color }
+    end
+    return icon
+  end
   if layout == "columns" then return { outline({ x = 12, y = y, w = 13, h = 11 }), { type = "rectangle", action = "fill", frame = { x = 18, y = y + 1, w = 1, h = 9 }, fillColor = color } } end
   return { outline({ x = 12, y = y, w = 9, h = 8 }), outline({ x = 15, y = y + 3, w = 9, h = 8 }) }
 end
@@ -111,7 +121,7 @@ function Bar.format(view, hasAppIcon)
       text = text, textColor = palette.text, textFont = "Menlo", textSize = 13, textLineBreak = "truncateTail" }
   end
   local left, right = 34, statusX - 12 - (charging and 8 or 0)
-  local prefix = desktopText(view) .. "(" .. (view.position or 0) .. "/" .. view.count .. ")"
+  local prefix = (view.modeLabel and view.modeLabel .. " · " or "") .. desktopText(view) .. "(" .. (view.position or 0) .. "/" .. view.count .. ")"
   local windowTitle = truncate(title(view.actual), 90)
   local appIconFrame
   local iconX = left + utf8.len(prefix) * TEXT_ADVANCE + 10 -- Canvas text inset + gap.

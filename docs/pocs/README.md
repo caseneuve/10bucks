@@ -98,6 +98,10 @@ This status does not claim that broad POC-001 criteria passed. In particular, re
 
 **Current attempt scope:** one asynchronous existing-regular-desktop switch and return, acceptance versus watcher-confirmed completion, cleanup, and independent key-service observation. Ordered regular topology extraction reuses prior evidence. Topology-only reorder notification, creation, movement, and deletion/emptiness checks were outside that historical attempt; needed owned-VM evidence steps now follow the standing authority above. Do not use this POC to certify every application or unrelated core behavior.
 
+See [New ordinary windows on the keyboard Desktop](029-new-window-placement.md) for launch-time intent, exact native placement and the limits of event-time inference.
+
+See also [Keyboard scope on two visible Desktops](028-keyboard-desktop-scope.md) for the migrated-Desktop, mixed-application focus case and its native evidence.
+
 ## Composed existing-desktop switching acceptance
 
 [`018-existing-desktop-switching.md`](018-existing-desktop-switching.md) records the

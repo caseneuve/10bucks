@@ -1,5 +1,5 @@
 -- Keyboard-first layout, focus, and regular-desktop commands.
--- Digits focus existing positions only. createDesktop appends one desktop and focuses it.
+-- Digits focus existing positions only. desktopMode opens DESKTOP: plain d creates, 1–9 send, Escape cancels.
 -- With external displays disconnected, run hs.screen.mainScreen():getUUID()
 -- in the Hammerspoon Console and put the result below.
 local hyper = { "cmd", "alt", "ctrl", "shift" }
@@ -27,14 +27,15 @@ return {
     focusPrevious = { hyper, "k" },
     focusNext = { hyper, "j" },
     focusManagedPrevious = { hyper, "'" },
-    chooseWindow = { hyper, "w" }, -- search discovered windows, including eligible minimized and fullscreen windows
+    chooseLayout = { hyper, "w" }, -- open the searchable layout chooser
+    chooseWindow = { hyper, ";" }, -- search discovered windows, including eligible minimized and fullscreen windows
     moveFocusedToOtherGroup = { hyper, "o" },
     swapGroups = { hyper, "g" },
     resizeLeft = { hyper, "[" },
     resizeRight = { hyper, "]" },
     resetRatio = { hyper, "=" },
     reflow = { hyper, "r" },
-    createDesktop = { hyper, "d" },
+    desktopMode = { hyper, "d" },
     focusDesktop1 = { hyper, "1" },
     focusDesktop2 = { hyper, "2" },
     focusDesktop3 = { hyper, "3" },
@@ -45,6 +46,7 @@ return {
     focusDesktop8 = { hyper, "8" },
     focusDesktop9 = { hyper, "9" },
     focusPreviousDesktop = { hyper, "0" },
+    focusNextDisplay = { hyper, "u" },
     focusNextDesktop = { hyper, "n" },
     focusPreviousDesktopPosition = { hyper, "p" },
   },

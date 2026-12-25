@@ -80,6 +80,7 @@ local function validState(state)
   end
   if state.pending ~= nil and (type(state.pending) ~= "table" or not validId(state.pending.windowId)
     or not validId(state.pending.spaceId)
+    or (state.pending.visibleLease ~= nil and not validId(state.pending.visibleLease))
     or (state.pending.restoreLease ~= nil and not validId(state.pending.restoreLease))
     or (state.pending.provisionalPid ~= nil and (not validId(state.pending.provisionalPid) or not state.pending.restoreLease))) then
     return false, "pending global focus is malformed"
@@ -139,6 +140,7 @@ function FocusHistory.reduce(state, event)
   if event.type == "Request" then
     local requested = target(event.target)
     local nextState = copy(state)
+    requested.visibleLease = event.visibleLease
     requested.restoreLease = event.restoreLease
     requested.provisionalPid = event.provisionalPid
     nextState.pending = requested
@@ -194,7 +196,8 @@ function FocusHistory.reduce(state, event)
       if entry.windowId == descriptor.windowId then entry.spaceId = descriptor.spaceId; break end
     end
     if nextState.pending and nextState.pending.windowId == descriptor.windowId then
-      nextState.pending = not nextState.pending.restoreLease and descriptor or nil
+      if nextState.pending.restoreLease then nextState.pending = nil
+      else nextState.pending.spaceId = descriptor.spaceId end
     end
     return nextState
   end
@@ -212,7 +215,8 @@ function FocusHistory.reduce(state, event)
       if entry.windowId == promoted.windowId then entry.spaceId = promoted.spaceId end
     end
     if nextState.pending and nextState.pending.windowId == promoted.windowId then
-      nextState.pending = not nextState.pending.restoreLease and promoted or nil
+      if nextState.pending.restoreLease then nextState.pending = nil
+      else nextState.pending.spaceId = promoted.spaceId end
     end
     return nextState
   end
@@ -324,7 +328,8 @@ end
 
 -- Commit a new global request before its native focus effect is issued.
 function FocusHistory:request(requested, restoreLease, provisionalPid)
-  self:_submit({ type = "Request", target = target(requested), restoreLease = restoreLease, provisionalPid = provisionalPid })
+  self:_submit({ type = "Request", target = target(requested), visibleLease = requested.visibleLease,
+    restoreLease = restoreLease, provisionalPid = provisionalPid })
 end
 
 function FocusHistory:pending()

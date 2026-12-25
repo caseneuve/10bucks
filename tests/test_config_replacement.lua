@@ -19,7 +19,9 @@ return {
   end,
   ["COL-010 STACK-001 LAY-001: composition snapshots gap per Core through the existing layout owner"] = function()
     local ten = dofile("10bucks.spoon/init.lua"):configure({ columnGap = 10 })
-    ten.context = { displayId = "built-in", workArea = { x = 100, y = 132, w = 300, h = 400 } }
+    ten.topologyCurrent = true
+    ten.context = { bySpace = { first = "built-in", second = "built-in" }, byDisplay = { ["built-in"] = {
+      displayId = "built-in", workArea = { x = 100, y = 132, w = 300, h = 400 }, regularSpaceIds = { "first", "second" } } } }
     ten.cores = {}
     local core = ten:_coreForSpace("first")
     assert(core.dependencies.layoutConfigs.columns.columnGap == 10)
@@ -77,11 +79,12 @@ return {
     local bound = Bindings.bind(hs, function(event) events[#events + 1] = event end, Config.build().hotkeys)
     local count = 0; for _, binding in pairs(Config.build().hotkeys) do if binding ~= false then count = count + 1 end end
     assert(#bound == count)
-    callbacks.w(); assert(events[#events].type == "OpenWindowChooser")
+    callbacks[";"](); assert(events[#events].type == "OpenWindowChooser")
+    callbacks.w(); assert(events[#events].type == "ChooseLayout")
     assert(Config.build({ hotkeys = { chooseWindow = false } }).hotkeys.chooseWindow == false)
     assert(callbacks.c == nil) -- reserved by the user's external launcher, not 10bucks
-    callbacks.d(); assert(events[#events].type == "CreateRegularDesktop")
-    assert(Config.build({ hotkeys = { createDesktop = false } }).hotkeys.createDesktop == false)
+    callbacks.d(); assert(events[#events].type == "DesktopMode")
+    assert(Config.build({ hotkeys = { desktopMode = false } }).hotkeys.desktopMode == false)
     for i = 1, 9 do callbacks[tostring(i)](); assert(events[#events].type == "FocusRegularPosition" and events[#events].position == i) end
     events[#events].position = 999; callbacks["9"](); assert(events[#events].position == 9)
     callbacks["0"](); assert(events[#events].type == "FocusPreviousDesktop")
@@ -141,7 +144,7 @@ return {
     local calls, deleted, command = {}, 0, nil
     local hs = { hotkey = { bind = function(_, _, callback) calls[#calls + 1] = callback; return { delete = function() deleted = deleted + 1 end } end } }
     local config = Config.build({ hotkeys = { cycleLayout = false, focusLeftGroup = false, focusRightGroup = false, focusPrevious = false, focusNext = { { "cmd" }, "j" }, focusManagedPrevious = false, chooseWindow = false, moveFocusedToOtherGroup = false, swapGroups = false, resizeLeft = false, resizeRight = false, resetRatio = false, reflow = false } })
-    for name in pairs(config.hotkeys) do if name:find("Desktop", 1, true) then config.hotkeys[name] = false end end
+    for name in pairs(config.hotkeys) do if name ~= "focusNext" then config.hotkeys[name] = false end end
     local bound = Bindings.bind(hs, function(value) command = value end, config.hotkeys)
     assert(#bound == 1); calls[1](); assert(command.type == "FocusNext"); Bindings.delete(bound); assert(deleted == 1)
   end,

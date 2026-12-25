@@ -35,10 +35,14 @@ local function setup(retained, separateApps)
   app.newWatcher = function(_, callback) f.appWatcher = watcher(callback); return f.appWatcher end
   f.focused = windows[1]
   local screen = { getUUID = function() return "built-in" end, frame = function() return { x = 0, y = 0, w = 100, h = 80 } end, fullFrame = function() return { x = 0, y = 0, w = 100, h = 80 } end }
+  for _, window in ipairs(windows) do
+    window.screen = function() return screen end
+    window.becomeMain = function(self) return self:focus() ~= false end
+  end
   local function barTimer() return { stop = function() end } end
   local function canvas() return { level = function(self) return self end, behavior = function(self) return self end, clickActivating = function(self) return self end, canvasMouseEvents = function(self) return self end, mouseCallback = function(self) return self end, frame = function(self) return self end, replaceElements = function(self) return self end, show = function(self) return self end, hide = function(self) return self end, delete = function() end } end
   _G.hs = { processInfo = { processID = 99 }, screen = { allScreens = function() return { screen } end, watcher = { new = function(callback) return watcher(callback) end } },
-    spaces = { activeSpaceOnScreen = function() return f.activeSpace end,
+    spaces = { focusedSpace = function() return f.activeSpace end, activeSpaceOnScreen = function() return f.activeSpace end,
       data_managedDisplaySpaces = function() return { { ["Display Identifier"] = "built-in", ["Current Space"] = { ManagedSpaceID = f.activeSpace }, Spaces = { { ManagedSpaceID = "regular", type = 0 }, { ManagedSpaceID = "full", type = 4 } } } } end,
       allSpaces = function() return { ["built-in"] = { "regular", "full" } } end,
       spaceType = function(id) return id == "full" and "fullscreen" or "user" end,
@@ -78,7 +82,8 @@ local function setup(retained, separateApps)
     } end },
     window = { list = function() local rows = {}; for id in ipairs(windows) do if owner(id) == f.activeSpace then
         rows[#rows + 1] = { kCGWindowNumber = id, kCGWindowOwnerPID = 41 } end end; return rows end },
-    application = { applicationsForBundleID = function(bundle) assert(bundle == 'com.apple.dock'); return { dock } end,
+    application = { frontmostApplication = function() return { pid = function() return 99 end } end,
+      applicationsForBundleID = function(bundle) assert(bundle == 'com.apple.dock'); return { dock } end,
       runningApplications = function() return separateApps and { app, browser } or { app } end,
       applicationForPID = function(pid) return pid == 41 and app or pid == 42 and browser or nil end,
       watcher = { new = function(callback)
@@ -101,7 +106,10 @@ local function setup(retained, separateApps)
     local rows = {}; for id in ipairs(windows) do rows[#rows + 1] = { windowId = id, pid = windows[id]:application():pid(), layer = 0 } end
     return rows
   end, create = function() error("all fixture windows exposed") end }
-  local ten = dofile("10bucks.spoon/init.lua").new({create=function()return {set=function()end,poll=function()return {}end,stop=function()end}end}, discovery):configure({ builtInDisplayUUID = "built-in" }):start()
+  local ten
+  ten = dofile("10bucks.spoon/init.lua").new({create=function()return {set=function()end,poll=function()return {}end,stop=function()end}end}, discovery,
+    function(_, id, pid) assert(windows[id]:application():pid() == pid); return windows[id]:focus() ~= false end)
+  ten:configure({ builtInDisplayUUID = "built-in" }):start()
   f.ten, f.windows = ten, windows
   function f:activateRegular()
     self.activeSpace, self.focused = "regular", windows[2]
@@ -347,7 +355,7 @@ return {
     assert(timer.delay == 1.5 and #f.focuses == 0 and f.scans == scans)
     f:activateRegular()
     assert(not ten.previousHandoff and timer.stopped and #f.focuses == 1 and f.focuses[1] == 1)
-    assert(f.scans == scans and ten.core:state().manager.windows[1].placementSpaceId == "regular")
+    assert(f.scans == scans and ten.cores.regular:state().manager.windows[1].placementSpaceId == "regular")
     ten:stop()
   end,
   ["FS-002 FOCUS-005 WIN-005: a source destroyed during owner confirmation is not remembered again"] = function()
@@ -468,7 +476,7 @@ return {
     assert(not ten.focusHistory:unplacedTarget(1))
     local history = ten.focusHistory:snapshot()
     assert(#history == #before and history[1].windowId == before[1].windowId and history[2].windowId == before[2].windowId)
-    assert(history[2].spaceId == "regular" and ten.core:state().manager.windows[1].placementSpaceId == "regular")
+    assert(history[2].spaceId == "regular" and ten.cores.regular:state().manager.windows[1].placementSpaceId == "regular")
     f.contextWatcher.callback()
     assert(#ten.core:state().manager.spaces.regular.memberIds == 2)
     assert(not ten.core:state().manager.windows[1].lifecycle.nativeFullscreen)

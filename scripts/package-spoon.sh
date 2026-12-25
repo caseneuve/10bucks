@@ -41,7 +41,7 @@ rm -f "$output"
 unzip -tq "$output" >/dev/null
 archive_entries="$(unzip -Z1 "$output")"
 for required_file in 10bucks.spoon/init.lua 10bucks.spoon/config.example.lua 10bucks.spoon/LICENSE \
-    10bucks.spoon/native/build/{ax_validity,regular_discovery}.so; do
+    10bucks.spoon/native/build/{ax_validity,regular_discovery,exact_focus,space_empty}.so; do
   if ! grep -Fxq "$required_file" <<< "$archive_entries"; then
     echo "Archive does not contain $required_file" >&2
     exit 1
