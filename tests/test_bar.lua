@@ -16,6 +16,47 @@ local function fake()
     distributednotifications = { new = function(callback) f.appearance = { callback = callback, start = function() end, stop = function() f.appearanceStopped = true end }; return f.appearance end } }
 end
 return {
+  ["BAR-003 BAR-008: the inverted tile follows focus without shifting digits or the app icon"] = function()
+    local view = { frame = { w = 1024 }, regularPositions = { 21, 22, 23, 24 }, count = 0, timestamp = 0 }
+    local iconX
+    for i, active in ipairs(view.regularPositions) do
+      view.activeSpaceId, view.dark = active, i % 2 == 0
+      local bar = Bar.format(view, true)
+      local tile = bar.elements[3 + i]
+      assert(tile.type == "rectangle" and tile.fillColor.alpha == 1)
+      for j = 1, 4 do
+        local item = bar.elements[3 + j + (j >= i and 1 or 0)]
+        assert(item.text == tostring(j))
+        assert(math.abs(item.frame.x - 41.827 - (j - 1) * 19.567) < .01)
+        assert((item.textColor == tile.fillColor) == (j ~= i))
+        if i == j then assert(tile.frame.x == item.frame.x - 4) end
+      end
+      iconX = iconX or bar.appIconFrame.x
+      assert(bar.appIconFrame.x == iconX)
+    end
+    view.desktopOffset = 6
+    local wide = Bar.format(view, true)
+    assert(wide.elements[8].text == "10" and wide.elements[7].frame.w > 23 and wide.appIconFrame.x > iconX)
+  end,
+  ["BAR-007: modes have distinct tints, retain opacity and leave the normal palette intact"] = function()
+    for _, dark in ipairs({ false, true }) do
+      local view = { frame = { w = 1024 }, regularPositions = {}, count = 0, timestamp = 0, dark = dark }
+      local function color(mode)
+        view.modeLabel = mode
+        local c = Bar.format(view).elements[1].fillColor
+        assert(c.alpha == (dark and .45 or .65))
+        return table.concat({ c.red, c.green, c.blue }, ":")
+      end
+      local normal = color(nil)
+      local seen = { [normal] = true }
+      for _, mode in ipairs({ "MOVE", "SWAP", "RESIZE", "DESKTOP", "LAYOUT" }) do
+        local tint = color(mode)
+        assert(not seen[tint], mode)
+        seen[tint] = true
+        assert(color(nil) == normal)
+      end
+    end
+  end,
   ["BAR-008: text and both layout icons align vertically within the unchanged 32-point bar"] = function()
     for _, layout in ipairs({ "stack", "columns" }) do
       local presentation = Bar.format({ displayId = "built-in", frame = { x = 0, y = 0, w = 400, h = 32 },
@@ -127,11 +168,11 @@ return {
   ["BAR-003 BAR-004 BAR-005: semantic view formats actual unmanaged/no-focus presentation and coordinator status"] = function()
     local context = { displayId = "built-in", barFrame = { x = 0, y = 0, w = 400, h = 32 }, regularSpaceId = "b", regularPositions = { "a", "b" } }
     local view = Bar.view({ context = context, layout = "columns", status = { position = 2, count = 3 }, actual = { id = "popup", title = "Popup" }, timestamp = 0.25 })
-    assert(Bar.format(view).elements[4].text == "1 [2] · (2/3) Popup")
+    assert(Bar.format(view).elements[7].text == " · (2/3) Popup")
     view.actual.title = ("é"):rep(100)
-    assert(Bar.format(view).elements[4].text == "1 [2] · (2/3) " .. ("é"):rep(89) .. "…")
+    assert(Bar.format(view).elements[7].text == " · (2/3) " .. ("é"):rep(89) .. "…")
     view.actual.title, view.actual.applicationName = "", "Window app"
-    assert(Bar.format(view).elements[4].text == "1 [2] · (2/3) Window app")
+    assert(Bar.format(view).elements[7].text == " · (2/3) Window app")
     view.actual.applicationPid = 7
     local retained = Bar.reduceActual(view.actual, { type = "ApplicationTerminated", pid = 8 })
     assert(retained.id == "popup")
@@ -141,7 +182,7 @@ return {
     local exited = Bar.reduceActual(entered, { type = "WindowExitedNativeFullscreen", id = "popup" })
     assert(Bar.view({ context = context, actual = exited, timestamp = 0 }).visible)
     local noFocus = Bar.reduceActual(view.actual, { type = "ActualFocusChanged" })
-    assert(Bar.format(Bar.view({ context = context, actual = noFocus, timestamp = 0 })).elements[4].text == "1 [2] · (0/0) No focused window")
+    assert(Bar.format(Bar.view({ context = context, actual = noFocus, timestamp = 0 })).elements[7].text == " · (0/0) No focused window")
   end,
   ["BAR-004 LIFE-001: stale window, presentation, and app resources cannot replace actual presentation"] = function()
     local actual = Bar.reduceActual({}, { type = "ActualFocusChanged", id = 9, title = "Current", applicationPid = 7,

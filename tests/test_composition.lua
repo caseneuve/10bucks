@@ -1,3 +1,13 @@
+local function barText(canvas, alignment)
+  local parts = {}
+  for _, item in ipairs(canvas.elements) do
+    if item.type == "text" and item.textAlignment == alignment then parts[#parts + 1] = item end
+  end
+  table.sort(parts, function(a, b) return a.frame.x < b.frame.x end)
+  for i, item in ipairs(parts) do parts[i] = item.text end
+  return table.concat(parts, alignment == "right" and "" or " ")
+end
+
 local function fakeHs(options)
   options = options or {}
   local f = { deleted = 0, frames = 0, focuses = 0, bindings = {}, scans = 0, focusedWindowQueries = 0,
@@ -37,7 +47,7 @@ local function fakeHs(options)
     role = function() return "AXWindow" end, subrole = function() return "AXStandardWindow" end,
     isFullScreen = function() return f.fullscreen == true end, newWatcher = function(_, cb) f.windowWatcher = watcher(cb, "window"); return f.windowWatcher end, frame = function() f.frameReads = (f.frameReads or 0) + 1; return f.actual end,
     setFrame = function(_, frame, duration) assert(duration == 0); f.frames = f.frames + 1; f.actual = frame end,
-    focus = function() f.focuses = f.focuses + 1; f.presentationAtFocus = f.canvas and f.canvas.elements and f.canvas.elements[4].text end }
+    focus = function() f.focuses = f.focuses + 1; f.presentationAtFocus = f.canvas and f.canvas.elements and barText(f.canvas) end }
   local dock = { pid = function() return 81 end, bundleID = function() return 'com.apple.dock' end,
     allWindows = function() return {} end }
   local dockElement = { attributeValue = function(_, attribute)
@@ -1428,7 +1438,7 @@ return {
       local state = ten.core:state(); local life = state.manager.windows[9].lifecycle
       assert(life.minimized == (shape ~= "hidden") and life.appHidden == (shape ~= "minimized"))
       assert(#state.manager.spaces.space.memberIds == 1 and f.frames == 0)
-      assert(f.canvas.elements[4].text:find("(0/0)", 1, true))
+      assert(barText(f.canvas):find("(0/0)", 1, true))
       ten:_submitCommand({ type = "FocusNext" }); assert(f.focuses == 0)
       ten:stop()
     end
@@ -1932,7 +1942,7 @@ return {
   end,
   ["BAR-004 SPACE-009: an off-Space AX focus and late title do not label an empty Desktop"] = function()
     local f=fakeHs(); f.focusedWindow=f.window; local ten=load(f):start()
-    local function shows(s) return f.canvas.elements[4].text:find(s,1,true) end
+    local function shows(s) return barText(f.canvas):find(s,1,true) end
     assert(shows('Window'))
     f.activeSpace,f.members='next-space',{}; f.contextWatcher.callback()
     assert(shows('No focused window')) -- AX still reports the old window
@@ -1994,8 +2004,7 @@ return {
     local ten = load(f):start()
     local clock = os.date("%a, %d %b, %H:%M", 1)
     local function text()
-      local elements = f.canvas.elements
-      return (elements[6] and elements[6].text or "") .. elements[5].text
+      return barText(f.canvas, "right")
     end
     local function hasBolt()
       local elements = f.canvas.elements
@@ -2032,25 +2041,27 @@ return {
     local f = fakeHs(); local ten = load(f); ten:start(); focus(ten, 9)
     local observed
     local handle = { id = function() return 10 end, title = function() return "B" end, application = function() return { name = function() return "B" end } end,
-      focus = function() observed = f.canvas.elements[4].text end, frame = function() return { x = 0, y = 32, w = 100, h = 48 } end, setFrame = function() end }
+      focus = function() observed = barText(f.canvas) end, frame = function() return { x = 0, y = 32, w = 100, h = 48 } end, setFrame = function() end }
     retain(f, ten, 10, 'space', handle, 10)
     ten.core:submit({ type = "WindowReady", id = 10, title = "B", displayId = "built-in", spaceId = "space", application = { pid = 10, name = "B" } })
     assert(observed and observed:find("(2/2)", 1, true))
     ten:stop()
   end,
   ["BAR-003 BAR-004 FOCUS-001: composition publishes global actual presentation without admitting an excluded focus"] = function()
-    local f = fakeHs(); local ten = load(f); ten:start()
-    assert(f.canvas.elements[4].text:find("No focused window", 1, true))
+    local f = fakeHs(); f.geometry = { x = 0, y = 0, w = 1024, h = 768 }
+    local ten = load(f); ten:start()
+    assert(barText(f.canvas):find("No focused window", 1, true))
     ten:_submitEvent({ type = "ActualFocusChanged", id = 99, title = "Popup", applicationName = "Popup App" })
-    assert(not ten.core:state().manager.windows[99] and f.canvas.elements[4].text:find("Popup", 1, true))
+    assert(not ten.core:state().manager.windows[99] and barText(f.canvas):find("Popup", 1, true))
     ten:_submitEvent({ type = "WindowTitleChanged", id = 99, title = "Renamed popup" })
-    assert(f.canvas.elements[4].text:find("Renamed popup", 1, true))
+    assert(barText(f.canvas):find("Renamed popup", 1, true))
     ten:_submitEvent({ type = "ActualFocusChanged" })
-    assert(f.canvas.elements[4].text:find("No focused window", 1, true))
+    assert(barText(f.canvas):find("No focused window", 1, true))
     ten.core:submit({ type = "FocusNext" })
-    assert(f.canvas.elements[4].text:find("(1/1)", 1, true))
+    assert(barText(f.canvas):find("(1/1)", 1, true))
     f.activeSpace, f.members, f.owners = "next-space", {}, { "next-space" }; f.contextWatcher.callback()
-    assert(f.canvas.elements[4].text:find("1 [2]", 1, true))
+    local tile, digit = f.canvas.elements[5], f.canvas.elements[6]
+    assert(tile.type == "rectangle" and digit.text == "2" and digit.textColor ~= tile.fillColor)
     f.interfaceStyle = "Dark"; f.appearance.callback()
     assert(f.canvas.elements[1].fillColor.red == .08)
     ten:stop()
@@ -2126,7 +2137,7 @@ return {
       assert(barImage() == (bundle == "popup" and popupIcon or nil))
       ten.host:observeFocus()
     end
-    assert(f.canvas.elements[4].text:find(") Popup", 1, true), "a missing icon must leave the title attached to the prefix")
+    assert(barText(f.canvas):find(") Popup", 1, true), "a missing icon must leave the title attached to the prefix")
     ui:query("other")
     assert(#ui.rows == 1 and ui.rows[1].windowId == 10 and ui.rows[1].image == appIcon)
     ui.complete(ui.rows[1]); assert(f.focusedWindow == peer)
@@ -2198,7 +2209,7 @@ return {
     assert(ten.core:state().manager.windows[9].title == "Window" and #ten.focusHistory:snapshot() == #history,
       "rejected same-ID focus cannot select or rewrite the retained managed lifetime")
     title = "Conflict renamed"; conflictingWatcher.callback(nil, "AXTitleChanged")
-    assert(f.canvas.elements[4].text:find("Conflict renamed", 1, true) and ten.core:state().manager.windows[9].title == "Window")
+    assert(barText(f.canvas):find("Conflict renamed", 1, true) and ten.core:state().manager.windows[9].title == "Window")
     ten:stop()
   end,
   ["LIFE-001 BAR-004: focused deferred release promotes without losing actual presentation authority"] = function()
@@ -2214,7 +2225,7 @@ return {
     assert(promoted and promoted.lease == priorWindowLease and ten.actualPresentation.presentationResource == presentationLease)
     f.window.title = function() return "Promoted title" end
     f.windowWatcher.callback(nil, "AXTitleChanged")
-    assert(f.canvas.elements[4].text:find("Promoted title", 1, true), "managed title carries the retained presentation authority")
+    assert(barText(f.canvas):find("Promoted title", 1, true), "managed title carries the retained presentation authority")
     f.fullscreen = true; f.windowWatcher.callback(nil, "AXWindowResized")
     assert(ten.actualPresentation.nativeFullscreen, "managed fullscreen carries the retained presentation authority")
     ten:stop()
@@ -2237,7 +2248,7 @@ return {
       assert(ten.handleRegistry:target(9).lease == oldLease and ten.actualPresentation.presentationResource == presentationLease)
       f.window.title = function() return shape .. " promoted" end
       f.windowWatcher.callback(nil, "AXTitleChanged")
-      assert(f.canvas.elements[4].text:find(shape .. " promoted", 1, true))
+      assert(barText(f.canvas):find(shape .. " promoted", 1, true))
       ten:stop()
     end
   end,

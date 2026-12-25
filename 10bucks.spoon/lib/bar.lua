@@ -8,6 +8,22 @@ local TEXT_ADVANCE = 13 * 1233 / 2048 -- Menlo glyph advance at 13 pt.
 local DARK = { background = { red = .08, green = .09, blue = .12, alpha = .45 }, text = { red = .9, green = .92, blue = .96, alpha = 1 }, lowBattery = { red = 1, green = .43, blue = .43, alpha = 1 } }
 local LIGHT = { background = { red = .94, green = .95, blue = .97, alpha = .65 }, text = { red = .08, green = .09, blue = .12, alpha = 1 }, lowBattery = { red = .70, green = .08, blue = .12, alpha = 1 } }
 
+-- Match the existing Space-scoped mode label. Dark variants keep light text legible.
+LIGHT.modes = {
+  MOVE = { .69, .94, .81 }, SWAP = { .85, .77, 1 }, RESIZE = { 1, .84, .66 },
+  DESKTOP = { .67, .86, 1 }, LAYOUT = { 1, .76, .83 },
+}
+DARK.modes = {
+  MOVE = { .13, .43, .32 }, SWAP = { .38, .25, .53 }, RESIZE = { .52, .33, .18 },
+  DESKTOP = { .16, .34, .55 }, LAYOUT = { .53, .24, .33 },
+}
+
+local function background(palette, mode)
+  local tint = palette.modes[mode]
+  if not tint then return palette.background end
+  return { red = tint[1], green = tint[2], blue = tint[3], alpha = palette.background.alpha }
+end
+
 local function frame(frame) return { x = frame.x, y = frame.y, w = frame.w, h = frame.h } end
 -- BAR-004: this small pure reducer is composition-owned actual presentation,
 -- not managed selection/history and never an admission path.
@@ -66,14 +82,6 @@ function Bar.view(input)
     timestamp = input.timestamp, dark = input.dark == true, batteryPercentage = input.batteryPercentage, batteryCharging = input.batteryCharging }
 end
 
-local function desktopText(view)
-  local labels = {}
-  for index, spaceId in ipairs(view.regularPositions) do
-    local number = index + (view.desktopOffset or 0)
-    labels[#labels + 1] = spaceId == view.activeSpaceId and "[" .. number .. "]" or tostring(number)
-  end
-  return #labels > 0 and table.concat(labels, " ") .. " · " or ""
-end
 local function icon(layout, color)
   local y = ICON_OFFSET + math.max(0, TOP_PADDING + math.max(0, ((HEIGHT - TOP_PADDING) - 11) / 2) - 5)
   local function outline(value) return { type = "rectangle", action = "stroke", frame = value, strokeColor = color, strokeWidth = 1.5 } end
@@ -114,14 +122,34 @@ function Bar.format(view, hasAppIcon)
     return { type = "text", frame = { x = x, y = TOP_PADDING + CONTENT_OFFSET, w = width, h = contentHeight },
       text = text, textColor = color, textFont = "Menlo", textSize = 13, textAlignment = "right" }
   end
-  local elements = { { type = "rectangle", action = "fill", frame = { x = 0, y = 0, w = view.frame.w, h = HEIGHT }, fillColor = palette.background } }
+  local elements = { { type = "rectangle", action = "fill", frame = { x = 0, y = 0, w = view.frame.w, h = HEIGHT }, fillColor = background(palette, view.modeLabel) } }
   for _, item in ipairs(icon(view.layout, palette.text)) do elements[#elements + 1] = item end
   local function leftText(x, width, text)
     return { type = "text", frame = { x = x, y = TOP_PADDING + CONTENT_OFFSET, w = width, h = contentHeight },
       text = text, textColor = palette.text, textFont = "Menlo", textSize = 13, textLineBreak = "truncateTail" }
   end
   local left, right = 34, statusX - 12 - (charging and 8 or 0)
-  local prefix = (view.modeLabel and view.modeLabel .. " · " or "") .. desktopText(view) .. "(" .. (view.position or 0) .. "/" .. view.count .. ")"
+  if view.modeLabel then
+    local mode = view.modeLabel .. " · "
+    elements[#elements + 1] = leftText(left, math.max(0, right - left), mode)
+    left = left + utf8.len(mode) * TEXT_ADVANCE
+  end
+  for index, spaceId in ipairs(view.regularPositions) do
+    local number = tostring(index + (view.desktopOffset or 0))
+    local x, width = left + TEXT_ADVANCE, #number * TEXT_ADVANCE
+    -- Paint behind the number without changing its advance or text frame.
+    if x + width + 4 <= right then
+      local digit = leftText(x, width + 10, number)
+      if spaceId == view.activeSpaceId then
+        elements[#elements + 1] = { type = "rectangle", action = "fill", fillColor = palette.text,
+          frame = { x = x - 4, y = 7, w = width + 8, h = 19 }, roundedRectRadii = { xRadius = 4, yRadius = 4 } }
+        digit.textColor = view.dark and LIGHT.text or DARK.text
+      end
+      elements[#elements + 1] = digit
+    end
+    left = left + width + 1.5 * TEXT_ADVANCE
+  end
+  local prefix = (#view.regularPositions > 0 and " · " or "") .. "(" .. (view.position or 0) .. "/" .. view.count .. ")"
   local windowTitle = truncate(title(view.actual), 90)
   local appIconFrame
   local iconX = left + utf8.len(prefix) * TEXT_ADVANCE + 10 -- Canvas text inset + gap.

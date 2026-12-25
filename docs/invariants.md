@@ -370,11 +370,11 @@ Focus/title, reducer state, Space, appearance, and screen events drive updates. 
 
 ### BAR-007 — Theme
 
-Light/dark appearance behavior remains supported. Unchanged view models MUST NOT reorder/show/render the canvas again.
+Light/dark appearance behavior remains supported. On the bar showing the mode label, MOVE, SWAP, RESIZE, DESKTOP and LAYOUT each tint the background a distinct pastel hue at the normal theme opacity. Leaving the mode restores the normal background. Unchanged view models MUST NOT reorder/show/render the canvas again.
 
 ### BAR-008 — Content alignment
 
-The bar MUST retain its 32-point height. Text MUST align visually with the native privacy dot, and layout icons MUST align with the rendered text centre. Text uses a +5-point downward shift and icons a +3.5-point shift relative to the original positions; equal frame offsets do not imply equal rendered centres. Pure frame checks do not prove native visual alignment.
+Desktop labels leave 1.5 Menlo cells between numbers (19.6 pt pitch for single digits), with a rounded, inverted tile behind the active number instead of brackets. Changing the active Desktop must not shift the numbers or following content. The bar MUST retain its 32-point height. Text MUST align visually with the native privacy dot, and layout icons MUST align with the rendered text centre. Text uses a +5-point downward shift and icons a +3.5-point shift relative to the original positions; equal frame offsets do not imply equal rendered centres. Pure frame checks do not prove native visual alignment.
 
 ## Commands and feedback
 
