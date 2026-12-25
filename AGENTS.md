@@ -69,6 +69,13 @@ Cancellation/reload is not worker drain. Verify relevant workers/resources stopp
 
 A POC command or indivisible work step exceeding120seconds needs an explained duration and explicit human approval. Split work into bounded observable steps; no defensive hour/day timeouts. This command bound does not replace the total-task stop-loss.
 
+### VM hygiene
+
+- Check Tart state and ownership before use. Prefer `10bucks-lab` headless; clone only for isolation or a cold run. Never boot or delete base images during testing. Never delete the lab.
+- At task end, restore the lab's initial running/stopped state. Shut down guests you started cleanly from inside the guest and verify Tart reports `stopped`. Never force-kill a stored PID.
+- On success, failure or cancellation, preserve evidence outside the VM before deleting disposable clones created by this task. The functional runner can stop a clone without deleting it. Recheck ownership and stopped state, run `tart delete` on the exact clone name, then verify it is gone. Never sweep by prefix or age.
+- If retaining a guest for debugging or cleanup is blocked, record its name, owner, state, reason, evidence path and next cleanup step in `.pi/WORK_STATE.md`. Resolve it before retiring its worktree. If ownership is unclear, leave the guest untouched and report it.
+
 ## Evidence and tests
 
 Use **Verified** for source/API/live observations, **Target** for approved unimplemented behavior, **Hypothesis** for unproved mechanisms and **Deferred** for out-of-scope work. Do not turn guesses or fake tests into macOS facts. Preserve measured failures; do not weaken thresholds to manufacture passes.
