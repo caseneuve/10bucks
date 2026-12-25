@@ -12,9 +12,10 @@
 
 ## Feature branches and integration
 
-- Before the first feature edit, create a dedicated Git worktree from current `master` on a `dev/<feature>` branch. Keep the feature's code, tests and docs together there. Make intermediate commits as useful; do not develop features in the `master` checkout or combine unrelated features.
-- Before integration, review the complete feature diff against current `master`, resolve findings, run the relevant checks, and live-test the changed behavior in the disposable guest. Report what was tested and any qualifications, then obtain explicit maintainer approval to merge that candidate. If integration changes the reviewed or tested behavior, recheck the affected parts and renew approval before merging.
-- Squash-merge the approved branch into `master` as **one commit per feature** (`git merge --squash dev/<feature>` followed by a descriptive commit). Do not fast-forward the development commits onto `master`. This rule is prospective: do not rewrite existing history. Merge approval does not authorize a push, tag, or release.
+- `master` is the reproducible source of the accepted installation. There is no staging branch. Start a short-lived `dev/<feature>` from current `master` in the normal checkout; use another worktree only for concurrent work or to leave active work undisturbed. Keep the feature's code, tests and installation instructions together.
+- Review the complete diff against `master` and verify it proportionately (see below). Identify the candidate commit and report results and qualifications. Host load approval starts a trial, not a merge. Maintainer confirmation that the identified candidate works and should be kept authorizes its local squash merge; do not ask twice.
+- Close the trial before starting dependent work: squash-merge the accepted feature into `master` as one descriptive commit, or explicitly defer or reject it. Do not silently build the next feature on an unaccepted candidate. Recheck and renew approval if integration changes behavior; identical tested content does not need another host reload or live test because the commit hash changed.
+- Finish on `master`. After confirming the accepted changes landed, retire the task's short-lived branch and any temporary worktree. Check for changes and local-only artifacts first; preserve valuable files and ask if ownership or disposition is unclear. Never sweep up unrelated branches or worktrees. Revert accepted features without rewriting history. Local integration does not authorize a push, tag, or release.
 
 ## Work state and coordination
 
